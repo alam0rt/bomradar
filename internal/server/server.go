@@ -8,6 +8,7 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"io/fs"
@@ -32,21 +33,48 @@ type Server struct {
 	home bom.Product
 	mux  *http.ServeMux
 
+	tiles  string // address of the street map's tiles, or ""
+	policy string // Content-Security-Policy
+
 	loops chan struct{} // holds one value for each animation being sent
 }
 
 // maxLoops limits animations, which unlike other requests do not end.
 const maxLoops = 10
 
-// New returns a handler that shows home at the root URL.
-func New(client *bom.Client, home bom.Product) *Server {
-	s := &Server{bom: client, home: home, mux: http.NewServeMux(), loops: make(chan struct{}, maxLoops)}
+// DefaultTiles is OpenStreetMap's own tile server. Browsers fetch from it
+// directly, as its usage policy prefers:
+// https://operations.osmfoundation.org/policies/tiles/
+const DefaultTiles = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+
+// New returns a handler that shows home at the root URL. The street map uses
+// tiles, an address like DefaultTiles, or is not offered if that is empty.
+func New(client *bom.Client, home bom.Product, tiles string) (*Server, error) {
+	s := &Server{
+		bom: client, home: home, mux: http.NewServeMux(), loops: make(chan struct{}, maxLoops),
+		tiles: tiles, policy: "default-src 'self'",
+	}
+	if tiles != "" {
+		origin, err := tileOrigin(tiles)
+		if err != nil {
+			return nil, err
+		}
+		// Leaflet swaps tiles it no longer needs for an empty data: image.
+		s.policy += "; img-src 'self' data: " + origin
+	}
 	static, err := fs.Sub(staticFiles, "static")
 	if err != nil {
 		panic(err)
 	}
-	s.mux.Handle("GET /static/{file}", http.StripPrefix("/static/", http.FileServerFS(static)))
+	files := http.StripPrefix("/static/", http.FileServerFS(static))
+	s.mux.HandleFunc("GET /static/{file}", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.PathValue("file"), "leaflet-") { // has its version in its name
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		}
+		files.ServeHTTP(w, r)
+	})
 	s.mux.HandleFunc("GET /bom/{file}", s.image)
+	s.mux.HandleFunc("GET /api/map", s.apiMap)
 	s.mux.HandleFunc("GET /api/palettes", s.apiPalettes)
 	s.mux.HandleFunc("GET /api/radars", s.apiRadars)
 	s.mux.HandleFunc("GET /api/{radar}", s.apiRadar)
@@ -55,12 +83,29 @@ func New(client *bom.Client, home bom.Product) *Server {
 	s.mux.HandleFunc("GET /{$}", s.radar)
 	s.mux.HandleFunc("GET /{radar}", s.radar)
 	s.mux.HandleFunc("GET /{radar}/{view}", s.radar)
-	return s
+	return s, nil
+}
+
+// tileOrigin returns the scheme and host of a tile address.
+func tileOrigin(tiles string) (string, error) {
+	u, err := url.Parse(tiles)
+	if err != nil {
+		return "", err
+	}
+	if u.Scheme != "https" && u.Scheme != "http" || u.Host == "" || strings.ContainsAny(u.Host, "{}; ,'\"") {
+		return "", fmt.Errorf("tile address %q should start with https:// and a plain host name", tiles)
+	}
+	for _, part := range []string{"{z}", "{x}", "{y}"} {
+		if !strings.Contains(tiles, part) {
+			return "", fmt.Errorf("tile address %q has no %s", tiles, part)
+		}
+	}
+	return u.Scheme + "://" + u.Host, nil
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'")
+	w.Header().Set("Content-Security-Policy", s.policy)
 	w.Header().Set("Cache-Control", "no-cache")
 	s.mux.ServeHTTP(w, r)
 }
@@ -365,6 +410,11 @@ func (s *Server) writeRadar(w http.ResponseWriter, r *http.Request, p bom.Produc
 	}
 	out.Obs = append(out.Obs, obs...)
 	writeJSON(w, out)
+}
+
+// apiMap tells the page where to get its street map.
+func (s *Server) apiMap(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, map[string]string{"tiles": s.tiles})
 }
 
 func (s *Server) apiRadars(w http.ResponseWriter, r *http.Request) {

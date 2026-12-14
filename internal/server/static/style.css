@@ -35,11 +35,25 @@ nav span { flex: 1; display: flex; flex-wrap: wrap; }
 nav span > * { flex: 1 0 110px; padding: 4px; text-align: center; }
 nav [aria-current] { font-weight: bold; color: var(--strong); text-decoration: none; }
 nav .none { color: var(--none); }
+nav button { border: 0; background: none; color: var(--link); text-decoration: underline; cursor: pointer; }
+nav [aria-pressed=true] { font-weight: bold; color: var(--strong); text-decoration: none; }
 
 .viewer { display: grid; grid-template-columns: minmax(0, 512px) 148px minmax(250px, 1fr); gap: 4px; padding: 2px;
   border: 1px solid var(--line); border-top: 0; align-items: start; }
-.map { position: relative; aspect-ratio: 512 / 557; overflow: hidden; cursor: crosshair; background: #f4f4f4; user-select: none; }
-.map img { position: absolute; top: 0; left: 0; width: 100%; pointer-events: none; }
+.map { position: relative; isolation: isolate; aspect-ratio: 512 / 557; overflow: hidden; cursor: crosshair; background: #f4f4f4; user-select: none; }
+.map > img, .map .frames img { position: absolute; top: 0; left: 0; width: 100%; pointer-events: none; }
+.map .marks, .map .street { position: absolute; inset: 0 0 auto; aspect-ratio: 1; overflow: hidden; }
+.map .marks { z-index: 500; pointer-events: none; } /* between Leaflet's layers and its buttons */
+.street .rain { position: absolute; inset: 0; z-index: 450; pointer-events: none; }
+.street .leaflet-tile-pane { filter: saturate(.45) brightness(.86); } /* the lightest rain is nearly white */
+.street .outside { fill: #444; fill-opacity: .25; stroke: #444; }
+.street .rings { stroke: #444; stroke-opacity: .6; }
+.dark .street { background: #14171b; }
+.dark .street .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) saturate(.5) contrast(.8) brightness(1.15); }
+.dark .street .outside { fill: #000; fill-opacity: .45; stroke: #999; }
+.dark .street .rings { stroke: #ccc; }
+.dark .street .leaflet-bar a, .dark .street .leaflet-control-attribution { color: var(--text); background: var(--paper); border-color: var(--line); }
+.dark .street .leaflet-control-attribution a { color: var(--link); }
 .map .frames img { visibility: hidden; }
 .map .frames img.shown { visibility: visible; }
 .map .origin, .map .here, .map .station { position: absolute; pointer-events: none; }

@@ -25,6 +25,7 @@ var version = "development"
 func main() {
 	addr := flag.String("addr", "127.0.0.1:8023", "address to listen on; use :8023 to allow other machines")
 	homeID := flag.String("home", "IDR023", "product to show at /, by the Bureau's ID")
+	tiles := flag.String("tiles", server.DefaultTiles, "where browsers get the street map, as OpenStreetMap tiles; empty for no street map")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 	if *showVersion {
@@ -37,12 +38,17 @@ func main() {
 		log.Fatalf("unknown product %q: expected something like IDR023", *homeID)
 	}
 
+	handler, err := server.New(bom.NewClient(bom.DefaultServer), home, *tiles)
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           server.New(bom.NewClient(bom.DefaultServer), home),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		WriteTimeout:      2 * time.Minute, // the Bureau's server can be slow
 		IdleTimeout:       2 * time.Minute,

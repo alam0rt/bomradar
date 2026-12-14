@@ -53,9 +53,18 @@ func site(t *testing.T, times ...time.Time) *httptest.Server {
 
 	addr, _ := bomtest.FTP(t, files, 0)
 	home, _ := bom.ParseProduct("IDR023")
-	srv := httptest.NewServer(New(bom.NewClient(addr), home))
+	srv := httptest.NewServer(handler(t, addr, home, DefaultTiles))
 	t.Cleanup(srv.Close)
 	return srv
+}
+
+func handler(t *testing.T, ftp string, home bom.Product, tiles string) *Server {
+	t.Helper()
+	s, err := New(bom.NewClient(ftp), home, tiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
 }
 
 func get(t *testing.T, url, accept string) (*http.Response, string) {
@@ -111,6 +120,8 @@ func TestRoutes(t *testing.T) {
 		{"/api/palettes", curl, 200, `"slug": "viridis"`},
 		{"/help", curl, 200, "wagga-wagga"},
 		{"/static/app.js", browser, 200, "use strict"},
+		{"/static/leaflet-1.9.4.js", browser, 200, "Leaflet 1.9.4"},
+		{"/api/map", browser, 200, DefaultTiles},
 		{"/bom/IDR023.range.png", browser, 200, "\x89PNG"},
 		{"/bom/IDR023.range.png?palette=nexrad&dark", browser, 200, "\x89PNG"},
 
@@ -132,6 +143,36 @@ func TestRoutes(t *testing.T) {
 		}
 		if resp.StatusCode != tt.status || !strings.Contains(body, tt.want) {
 			t.Errorf("%s: got %d %.300q, want %d with %q", tt.path, resp.StatusCode, body, tt.status, tt.want)
+		}
+	}
+}
+
+// TestTiles checks that browsers are allowed to fetch the street map from where
+// they are told to, and from nowhere else.
+func TestTiles(t *testing.T) {
+	home, _ := bom.ParseProduct("IDR023")
+	for _, tt := range []struct{ tiles, policy string }{
+		{"", "default-src 'self'"},
+		{DefaultTiles, "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org"},
+		{"http://maps.lan:8080/{z}/{x}/{y}.png?key=1", "default-src 'self'; img-src 'self' data: http://maps.lan:8080"},
+	} {
+		srv := httptest.NewServer(handler(t, "127.0.0.1:1", home, tt.tiles))
+		resp, body := get(t, srv.URL+"/api/map", "*/*")
+		srv.Close()
+		if got := resp.Header.Get("Content-Security-Policy"); got != tt.policy {
+			t.Errorf("%q: policy %q, want %q", tt.tiles, got, tt.policy)
+		}
+		var reply struct{ Tiles string }
+		if err := json.Unmarshal([]byte(body), &reply); err != nil || reply.Tiles != tt.tiles {
+			t.Errorf("%q: page is told %q, %v", tt.tiles, body, err)
+		}
+	}
+	for _, bad := range []string{
+		"tile.example/{z}/{x}/{y}.png", "javascript:{z}{x}{y}", "https://tile.example/{z}/{x}.png",
+		"https://{s}.tile.example/{z}/{x}/{y}.png", "https://a;script-src/{z}/{x}/{y}.png",
+	} {
+		if _, err := New(bom.NewClient("127.0.0.1:1"), home, bad); err == nil {
+			t.Errorf("%q: no error", bad)
 		}
 	}
 }
@@ -219,7 +260,7 @@ func TestTooManyLoops(t *testing.T) {
 
 func TestBureauUnreachable(t *testing.T) {
 	home, _ := bom.ParseProduct("IDR023")
-	srv := httptest.NewServer(New(bom.NewClient("127.0.0.1:1"), home))
+	srv := httptest.NewServer(handler(t, "127.0.0.1:1", home, ""))
 	defer srv.Close()
 	for _, path := range []string{"/", "/?format=png", "/api/IDR023", "/bom/IDR023.range.png"} {
 		if resp, body := get(t, srv.URL+path, "*/*"); resp.StatusCode != 502 {
