@@ -5,7 +5,8 @@
 // The Bureau draws its images in an azimuthal equidistant projection and web
 // maps are Mercator, so the images do not fit by scaling alone: at 512 km they
 // would be tens of kilometres out. Instead, each pixel on the screen is looked
-// up in the image. That also keeps the radar's squares sharp at any zoom.
+// up in the image. That also keeps the radar's squares sharp at any zoom, and
+// rain.js can round them off.
 
 const streetZoom = { min: 4, max: 19, mine: 16 };
 const bannerHeight = 16, captionHeight = 20; // text on the images, in pixels
@@ -28,6 +29,7 @@ class StreetMap {
   constructor(box, tiles, { onMove, onClick, onMine, onFail }) {
     this.onMove = onMove;
     this.canvas = element('canvas', { className: 'rain' });
+    this.style = 'squares';
     this.map = L.map(box, { minZoom: streetZoom.min, maxZoom: streetZoom.max });
     this.map.attributionControl.setPrefix(false);
 
@@ -129,7 +131,10 @@ class StreetMap {
     this.canvas.style.transition = this.canvas.style.transform = '';
     this.centre = this.map.getCenter();
     this.zoom = this.map.getZoom();
-    this.findPixels();
+    const { x, y } = this.map.getSize();
+    this.canvas.width = Math.round(x * devicePixelRatio);
+    this.canvas.height = Math.round(y * devicePixelRatio);
+    this.pixels = this.places = null;
     this.draw();
     this.onMove();
   }
@@ -146,21 +151,19 @@ class StreetMap {
   // findPixels works out which of the image's pixels, if any, is under each of
   // the screen's. It only changes when the map moves, not with each frame.
   findPixels() {
-    const { x: width, y: height } = this.map.getSize();
-    this.canvas.width = width;
-    this.canvas.height = height;
+    const { width, height } = this.canvas;
     this.pixels = new Int32Array(width * height);
     const rad = Math.PI / 180;
     const sin0 = Math.sin(radar.lat * rad), cos0 = Math.cos(radar.lat * rad);
     const scale = 6371 * (imageSize / 2) / radar.range_km; // pixels per radian
     const sinLon = new Float64Array(width), cosLon = new Float64Array(width);
     for (let x = 0; x < width; x++) {
-      const lon = (this.map.containerPointToLatLng([x + 0.5, 0]).lng - radar.lon) * rad;
+      const lon = (this.map.containerPointToLatLng([(x + 0.5) / devicePixelRatio, 0]).lng - radar.lon) * rad;
       sinLon[x] = Math.sin(lon);
       cosLon[x] = Math.cos(lon);
     }
     for (let y = 0, i = 0; y < height; y++) {
-      const lat = this.map.containerPointToLatLng([0, y + 0.5]).lat * rad;
+      const lat = this.map.containerPointToLatLng([0, (y + 0.5) / devicePixelRatio]).lat * rad;
       const sinLat = Math.sin(lat), cosLat = Math.cos(lat);
       for (let x = 0; x < width; x++, i++) {
         const east = cosLat * sinLon[x];
@@ -173,17 +176,42 @@ class StreetMap {
     }
   }
 
-  // show displays a radar image, an img element, or nothing.
-  show(img) {
+  // findPlaces does the same for a grid of points, which is plenty for rain.js
+  // to work out the rest.
+  findPlaces() {
+    const { x: width, y: height } = this.map.getSize();
+    this.places = new Float32Array(2 * rainGrid ** 2);
+    for (let i = 0; i < rainGrid ** 2; i++) {
+      const across = i % rainGrid / (rainGrid - 1), down = Math.floor(i / rainGrid) / (rainGrid - 1);
+      const { lat, lng } = this.map.containerPointToLatLng([across * width, down * height]);
+      const { x, y } = pixelAt({ lat, lon: lng });
+      this.places.set([x, y], 2 * i);
+    }
+  }
+
+  // show displays a radar image, an img element, or nothing. colours are those
+  // of its levels, lowest first.
+  show(img, colours) {
     this.img = img;
+    this.colours = colours;
+    this.draw();
+  }
+
+  // setStyle chooses squares, smooth or realistic rain. The radar's squares are
+  // cell pixels of the image across.
+  setStyle(style, cell) {
+    this.style = style;
+    this.cell = cell;
     this.draw();
   }
 
   draw() {
-    if (!this.pixels) return;
+    if (!this.centre || !radar) return; // nowhere yet
     const { width, height } = this.canvas;
     const context = this.canvas.getContext('2d');
     if (!this.img?.complete || !this.img.naturalWidth) return context.clearRect(0, 0, width, height);
+    if (this.style !== 'squares' && this.colours && this.drawSmooth(context)) return;
+    if (!this.pixels) this.findPixels();
     const from = radarColours(this.img);
     const picture = context.createImageData(width, height);
     const to = new Uint32Array(picture.data.buffer);
@@ -191,6 +219,25 @@ class StreetMap {
       if (this.pixels[i] >= 0) to[i] = from[this.pixels[i]];
     }
     context.putImageData(picture, 0, 0);
+  }
+
+  // drawSmooth reports whether it could.
+  drawSmooth(context) {
+    const rain = rainPainter();
+    if (!rain) return false;
+    if (!this.places) this.findPlaces();
+    // Small squares have nothing to round off, and lone ones would fade away.
+    const pixelsAcross = this.places[2 * (rainGrid - 1)] - this.places[0];
+    if (this.cell * this.map.getSize().x / pixelsAcross < 3) return false;
+    const { width, height } = this.canvas;
+    rain.paint({
+      width, height, places: this.places, colours: this.colours,
+      cells: rainCells(this.img, this.colours, this.cell), cell: this.cell,
+      kmPerPixel: radar.range_km / (imageSize / 2), realistic: this.style === 'realistic',
+    });
+    context.clearRect(0, 0, width, height);
+    context.drawImage(rain.canvas, 0, 0);
+    return true;
   }
 }
 

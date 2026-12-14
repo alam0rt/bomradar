@@ -206,6 +206,11 @@ func TestAPI(t *testing.T) {
 			t.Errorf("%s: available = %v", v.ID, v.Available)
 		}
 	}
+	for _, s := range render.Schemes {
+		if n := len(got.Colours[s.Slug]); n != 15 {
+			t.Errorf("%s: %d colours, want 15", s.Slug, n)
+		}
+	}
 	// Every address it hands out should work.
 	if resp, _ := get(t, srv.URL+got.Frames[0].URL, "*/*"); resp.StatusCode != 200 {
 		t.Errorf("%s: %s", got.Frames[0].URL, resp.Status)

@@ -7,6 +7,7 @@
 <link rel="icon" href="/static/icon.svg">
 <link rel="stylesheet" href="/static/style.css">
 <script src="/static/theme.js"></script>
+<script src="/static/rain.js" defer></script>
 <script src="/static/street.js" defer></script>
 <script src="/static/app.js" defer></script>
 </head>
@@ -81,6 +82,10 @@
       <section class="appearance">
         <h2>Appearance</h2>
         <label>Colour palette <select id="palette"></select></label>
+        <label>Rain style <select id="rain-style">
+          <option value="squares">Squares, as measured</option>
+          <option value="smooth">Smooth</option>
+          <option value="realistic">Realistic, with made-up detail</option></select></label>
         <label>Rain opacity <input id="opacity" type="range" min="20" max="100" step="5"></label>
         <label>Dark mode <input id="dark" type="checkbox"></label>
       </section>
