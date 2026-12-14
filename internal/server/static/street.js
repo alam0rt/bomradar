@@ -36,7 +36,7 @@ class StreetMap {
     let loaded = false, failures = 0;
     L.tileLayer(tiles, {
       maxZoom: streetZoom.max,
-      attribution: 'Map © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> | Radar © Bureau of Meteorology',
+      attribution: 'Map © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> | Weather © Bureau of Meteorology',
     }).on('tileload', () => { loaded = true; })
       .on('tileerror', () => { if (!loaded && ++failures === 4) onFail(); })
       .addTo(this.map);
@@ -52,7 +52,7 @@ class StreetMap {
         onclick: e => { e.preventDefault(); onclick(); } });
       const bar = element('div', { className: 'leaflet-bar' },
         button('◎', 'Zoom to my location', onMine),
-        button('⤢', 'Show the whole radar', () => this.showAll()));
+        button('⤢', 'Show all of the radar, or of Australia', () => this.showAll()));
       L.DomEvent.disableClickPropagation(bar);
       return bar;
     };
@@ -77,10 +77,9 @@ class StreetMap {
     const line = (x0, y0, x1, y1) => Array.from({ length: 33 }, (_, i) =>
       this.latLng({ x: x0 + (x1 - x0) * i / 32, y: y0 + (y1 - y0) * i / 32 }));
     const [top, size] = [bannerHeight, imageSize];
-    const edge = [...line(0, top, size, top), ...line(size, top, size, size), ...line(size, size, 0, size), ...line(0, size, 0, top)];
-    this.bounds = L.latLngBounds(edge);
-    const world = [[-85, -180], [-85, 360], [85, 360], [85, -180]];
-    this.outside.setLatLngs([world, edge]);
+    this.edge = [...line(0, top, size, top), ...line(size, top, size, size), ...line(size, size, 0, size), ...line(0, size, 0, top)];
+    this.bounds = L.latLngBounds(this.edge);
+    this.drawOutside();
 
     // The same rings as on the Bureau's maps.
     const every = { 64: 20, 128: 50, 256: 100, 512: 200 }[radar.range_km] ?? 50;
@@ -95,8 +94,24 @@ class StreetMap {
     // Stay put when going to another view or a radar that covers the same place.
     const last = JSON.parse(sessionStorage.getItem('street-view') || 'null');
     const at = last && pixelAt(last);
-    if (at && onImage(at)) this.map.setView([last.lat, last.lon], last.zoom);
+    if (at && (this.national ? this.national.contains([last.lat, last.lon]) : onImage(at))) this.map.setView([last.lat, last.lon], last.zoom);
     else this.showAll();
+  }
+
+  // setNational is for a national layer covering bounds, or null for the radar
+  // image, which is then hidden. Rain is drawn on the image only.
+  setNational(bounds) {
+    this.national = bounds;
+    this.canvas.hidden = Boolean(bounds);
+    this.drawOutside();
+  }
+
+  // Beyond what is shown nothing is known, which must not look like no rain.
+  drawOutside() {
+    const world = [[-85, -180], [-85, 360], [85, 360], [85, -180]];
+    const n = this.national;
+    if (n) this.outside.setLatLngs([world, [n.getNorthWest(), n.getNorthEast(), n.getSouthEast(), n.getSouthWest()]]);
+    else if (this.edge) this.outside.setLatLngs([world, this.edge]);
   }
 
   latLng(point) {
@@ -112,7 +127,7 @@ class StreetMap {
   showAll() {
     // Whole zoom levels are sharpest, but can be up to twice too far out.
     this.map.options.zoomSnap = 0;
-    this.map.fitBounds(this.bounds, { animate: false });
+    this.map.fitBounds(this.national ?? this.bounds, { animate: false });
     this.map.options.zoomSnap = 1;
     this.whole = { centre: this.map.getCenter(), zoom: this.map.getZoom() };
     this.remember();
@@ -128,7 +143,7 @@ class StreetMap {
   // The view is kept for this tab only, and not in the address. shareLink reads it.
   remember() {
     const { lat, lng } = this.map.getCenter(), zoom = this.map.getZoom();
-    if (this.whole && zoom === this.whole.zoom && this.map.getCenter().distanceTo(this.whole.centre) < 1000) {
+    if (this.whole && !this.national && zoom === this.whole.zoom && this.map.getCenter().distanceTo(this.whole.centre) < 1000) {
       sessionStorage.removeItem('street-view');
     } else {
       sessionStorage.setItem('street-view', JSON.stringify({ lat, lon: lng, zoom }));

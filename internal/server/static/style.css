@@ -36,6 +36,7 @@ nav span { flex: 1; display: flex; flex-wrap: wrap; }
 nav span > * { flex: 1 0 110px; padding: 4px; text-align: center; }
 nav [aria-current] { font-weight: bold; color: var(--strong); text-decoration: none; }
 nav .none { color: var(--none); }
+nav select { flex: 0 1 auto; margin: 2px auto; font: inherit; }
 nav button, .links button { border: 0; background: none; color: var(--link); text-decoration: underline; cursor: pointer; }
 nav [aria-pressed=true] { font-weight: bold; color: var(--strong); text-decoration: none; }
 
@@ -49,6 +50,14 @@ nav [aria-pressed=true] { font-weight: bold; color: var(--strong); text-decorati
 .street .leaflet-tile-pane { filter: saturate(.45) brightness(.86); } /* the lightest rain is nearly white */
 .street .outside { fill: #444; fill-opacity: .25; stroke: #444; }
 .street .rings { stroke: #444; stroke-opacity: .6; }
+.street .leaflet-national-pane { z-index: 450; }
+.street .national { visibility: hidden; }
+.street .national.shown { visibility: visible; }
+.map .key { position: absolute; left: 0; bottom: 0; width: min(100%, 512px); height: 45px; padding: 4px 6px 0; overflow: hidden;
+  background: var(--paper); color: var(--text); cursor: default; }
+.key b { display: block; font-size: 11px; color: var(--strong); white-space: nowrap; }
+.key span { display: flex; }
+.key i { flex: 1 1 0; min-width: 0; padding-top: 1px; border-top: 12px solid; font: 10px/12px Arial, sans-serif; white-space: nowrap; }
 .dark .street { background: #14171b; }
 .dark .street .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) saturate(.5) contrast(.8) brightness(1.15); }
 .dark .street .outside { fill: #000; fill-opacity: .45; stroke: #999; }
