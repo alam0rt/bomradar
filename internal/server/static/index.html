@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BoM Radar Enhanced</title>
+<link rel="icon" href="/static/icon.svg">
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/theme.js"></script>
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header>
+  <a href="/">BoM Radar <i>Enhanced</i></a>
+  <span><button id="locate" disabled title="Go to the radar nearest to you. Your location stays in this browser.">Find my radar</button>
+    <label>Radar <select id="radars"></select></label></span>
+</header>
+<main>
+  <h1 id="title">Radar Loop</h1>
+  <p class="links"><a id="warnings" href="https://reg.bom.gov.au/australia/warnings/">Current warnings</a>
+    <a id="official" href="https://reg.bom.gov.au/australia/radar/">This radar on the Bureau's site</a>
+    <a id="picture" href="?format=png">Latest image as a picture</a></p>
+  <noscript><p class="notice">The loop needs JavaScript. <a href="?format=png">See the latest image</a> instead.</p></noscript>
+  <p class="notice" id="notice" role="status" hidden></p>
+
+  <nav aria-label="Views">
+    <div><b>Radar</b><span id="radar-views"></span></div>
+    <div><b>Rainfall</b><span id="rainfall-views"></span></div>
+  </nav>
+
+  <div class="viewer">
+    <div class="map" id="map"></div>
+
+    <div class="side">
+      <section>
+        <h2>Nearby radars</h2>
+        <div class="compass" id="nearby"></div>
+      </section>
+      <section>
+        <h2>Radar controls</h2>
+        <p class="frame"><span id="frame-number">Loading…</span><br><span id="frame-time"></span></p>
+        <div class="buttons">
+          <button id="sweep" title="Sweep back and forth" aria-pressed="false"><svg viewBox="0 0 16 16"><path d="M1 6h9V3l5 4H1zM15 10H6v3L1 9h14z"/></svg></button>
+          <button id="back" title="Step back (←)"><svg viewBox="0 0 16 16"><path d="M3 3h2v10H3zM13 3v10L6 8z"/></svg></button>
+          <button id="forward" title="Step forward (→)"><svg viewBox="0 0 16 16"><path d="M11 3h2v10h-2zM3 3v10l7-5z"/></svg></button>
+          <button id="play" title="Play or stop (space)"><svg viewBox="0 0 16 16"><path class="if-stopped" d="M4 2v12l9-6z"/><path class="if-playing" d="M3 3h10v10H3z"/></svg></button>
+          <button id="slower" title="Slower (-)"><svg viewBox="0 0 16 16"><path d="M2 7h12v2H2z"/></svg></button>
+          <button id="faster" title="Faster (+)"><svg viewBox="0 0 16 16"><path d="M2 7h5V2h2v5h5v2H9v5H7V9H2z"/></svg></button>
+        </div>
+        <label class="length">Show <select id="length"><option value="7">last 7</option><option value="0">all</option></select></label>
+      </section>
+      <section>
+        <h2>Pointer data</h2>
+        <dl id="pointer">
+          <dt>From origin</dt>
+          <dd id="p-east">&nbsp;</dd><dd id="p-north">&nbsp;</dd><dd id="p-distance">&nbsp;</dd><dd id="p-bearing">&nbsp;</dd>
+          <dt>Coordinates</dt>
+          <dd id="p-lat">&nbsp;</dd><dd id="p-lon">&nbsp;</dd>
+          <dt>Origin</dt>
+          <dd id="o-east">0 km East</dd><dd id="o-north">0 km North</dd>
+        </dl>
+        <p class="note">Click the map to set a new origin. <button id="reset-origin">Reset</button></p>
+      </section>
+    </div>
+
+    <div class="panel">
+      <section class="observations">
+        <h2>Weather observations</h2>
+        <div class="scroll">
+          <table>
+            <thead><tr><th>Station</th><th>°C</th><th>Wind km/h</th><th title="Since 9 am">Rain mm</th></tr></thead>
+            <tbody id="observations"></tbody>
+          </table>
+        </div>
+        <p class="note" id="obs-note"></p>
+      </section>
+      <section class="appearance">
+        <h2>Appearance</h2>
+        <label>Colour palette <select id="palette"></select></label>
+        <label>Rain opacity <input id="opacity" type="range" min="20" max="100" step="5"></label>
+        <label>Dark mode <input id="dark" type="checkbox"></label>
+      </section>
+      <section>
+        <h2>Map features</h2>
+        <div class="features" id="features"></div>
+        <p class="note"><button id="hide-all">Hide all</button> <button id="show-all">Show all</button> <button id="reset">Reset</button></p>
+      </section>
+    </div>
+  </div>
+</main>
+<footer>
+  Radar images, maps and observations: © Commonwealth of Australia, <a href="http://www.bom.gov.au/">Bureau of Meteorology</a>.
+  This is an unofficial viewer. Do not rely on it for safety decisions. In a terminal, try <code id="curl"></code>
+</footer>
+</body>
+</html>
