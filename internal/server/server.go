@@ -1,0 +1,405 @@
+// Package server is the HTTP side: a web page for browsers, and the same
+// radar as coloured text for curl.
+package server
+
+import (
+	"bytes"
+	"context"
+	"embed"
+	"encoding/json"
+	"errors"
+	"image"
+	"image/png"
+	"io/fs"
+	"log"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/alam0rt/bomradar/internal/bom"
+	"github.com/alam0rt/bomradar/internal/render"
+)
+
+//go:embed static
+var staticFiles embed.FS
+
+// Server handles all requests.
+type Server struct {
+	bom  *bom.Client
+	home bom.Product
+	mux  *http.ServeMux
+
+	loops chan struct{} // holds one value for each animation being sent
+}
+
+// maxLoops limits animations, which unlike other requests do not end.
+const maxLoops = 10
+
+// New returns a handler that shows home at the root URL.
+func New(client *bom.Client, home bom.Product) *Server {
+	s := &Server{bom: client, home: home, mux: http.NewServeMux(), loops: make(chan struct{}, maxLoops)}
+	static, err := fs.Sub(staticFiles, "static")
+	if err != nil {
+		panic(err)
+	}
+	s.mux.Handle("GET /static/{file}", http.StripPrefix("/static/", http.FileServerFS(static)))
+	s.mux.HandleFunc("GET /bom/{file}", s.image)
+	s.mux.HandleFunc("GET /api/palettes", s.apiPalettes)
+	s.mux.HandleFunc("GET /api/radars", s.apiRadars)
+	s.mux.HandleFunc("GET /api/{radar}", s.apiRadar)
+	s.mux.HandleFunc("GET /help", s.help)
+	s.mux.HandleFunc("GET /products/{page}", s.oldAddress)
+	s.mux.HandleFunc("GET /{$}", s.radar)
+	s.mux.HandleFunc("GET /{radar}", s.radar)
+	s.mux.HandleFunc("GET /{radar}/{view}", s.radar)
+	return s
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'")
+	w.Header().Set("Cache-Control", "no-cache")
+	s.mux.ServeHTTP(w, r)
+}
+
+// product works out which radar a URL means: /, /IDR023, /melbourne or
+// /melbourne/256.
+func (s *Server) product(r *http.Request) (bom.Product, bool) {
+	name, view := r.PathValue("radar"), r.PathValue("view")
+	if name == "" {
+		return s.home, true
+	}
+	if p, ok := bom.ParseProduct(name); ok && view == "" {
+		return p, true
+	}
+	site, ok := bom.FindSite(name)
+	if !ok {
+		return bom.Product{}, false
+	}
+	if view == "" {
+		view = bom.DefaultView
+	}
+	return site.View(view)
+}
+
+func (s *Server) radar(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Vary", "Accept")
+	format := r.URL.Query().Get("format")
+	if format == "" {
+		format = "text"
+		if strings.Contains(r.Header.Get("Accept"), "text/html") {
+			format = "html"
+		}
+	}
+	p, ok := s.product(r)
+	if !ok {
+		http.Error(w, "No such radar or view. See /help for the list.", http.StatusNotFound)
+		return
+	}
+	style, err := styleOf(r.URL.Query())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	switch format {
+	case "html":
+		if r.URL.Path != "/"+p.ProductID() {
+			http.Redirect(w, r, "/"+p.ProductID(), http.StatusFound)
+			return
+		}
+		http.ServeFileFS(w, r, staticFiles, "static/index.html")
+	case "text", "kitty":
+		s.text(w, r, p, style, format == "kitty")
+	case "png":
+		s.png(w, r, p, style)
+	case "json":
+		s.writeRadar(w, r, p)
+	default:
+		http.Error(w, "Unknown format. Use html, text, kitty, png or json.", http.StatusBadRequest)
+	}
+}
+
+// styleOf reads the colours asked for in a URL: ?palette=viridis&dark.
+func styleOf(query url.Values) (render.Style, error) {
+	scheme, ok := render.FindScheme(query.Get("palette"))
+	if !ok {
+		var slugs []string
+		for _, s := range render.Schemes {
+			slugs = append(slugs, s.Slug)
+		}
+		return render.Style{}, errors.New("Unknown palette. Use one of: " + strings.Join(slugs, ", ") + ".")
+	}
+	return render.Style{Scheme: scheme, Dark: query.Has("dark")}, nil
+}
+
+// oldAddress makes links to the Bureau's pages work with just the host
+// changed: /products/IDR023.loop.shtml.
+func (s *Server) oldAddress(w http.ResponseWriter, r *http.Request) {
+	id, _, _ := strings.Cut(r.PathValue("page"), ".")
+	p, ok := bom.ParseProduct(id)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	http.Redirect(w, r, "/"+p.ProductID(), http.StatusFound)
+}
+
+// image serves one of the Bureau's images, as it is or in other colours.
+func (s *Server) image(w http.ResponseWriter, r *http.Request) {
+	style, err := styleOf(r.URL.Query())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	file := r.PathValue("file")
+	data, err := s.bom.Image(r.Context(), file)
+	if err == nil && !style.Plain() {
+		var img image.Image
+		if img, err = png.Decode(bytes.NewReader(data)); err == nil {
+			data, err = render.PNG(style.Apply(img, file))
+		}
+	}
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Write(data)
+}
+
+func (s *Server) png(w http.ResponseWriter, r *http.Request, p bom.Product, style render.Style) {
+	snap, err := s.snapshot(r.Context(), p)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	data, err := snap.picture(style)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Write(data)
+}
+
+// fail reports an error, which is nearly always the Bureau's server being
+// unreachable.
+func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case r.Context().Err() != nil: // the client has gone
+	case errors.Is(err, bom.ErrNotFound):
+		http.Error(w, "Not found.", http.StatusNotFound)
+	default:
+		log.Printf("%s: %v", r.URL.Path, err)
+		http.Error(w, "Could not get data from the Bureau of Meteorology: "+err.Error(), http.StatusBadGateway)
+	}
+}
+
+// snapshot is everything needed to draw the latest image for a product.
+type snapshot struct {
+	bom.Product
+	frames []bom.Frame
+	layers map[string]image.Image
+	legend image.Image
+	radar  image.Image // latest image; nil if there are none
+	obs    []bom.Observation
+}
+
+// snapshot fetches a product's images and weather. Missing observations are
+// logged, not fatal: the radar is still worth showing.
+func (s *Server) snapshot(ctx context.Context, p bom.Product) (*snapshot, error) {
+	snap := &snapshot{Product: p, layers: map[string]image.Image{}}
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		errs []error
+	)
+	fetch := func(file string, set func(image.Image)) {
+		wg.Go(func() {
+			img, err := s.decode(ctx, file)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				errs = append(errs, err)
+				return
+			}
+			set(img)
+		})
+	}
+	for _, name := range []string{"background", "topography", "range", "locations"} {
+		fetch(p.LayerFile(name), func(i image.Image) { snap.layers[name] = i })
+	}
+	fetch(p.Kind.LegendFile(), func(i image.Image) { snap.legend = i })
+	wg.Go(func() {
+		obs, err := s.bom.Observations(ctx, p)
+		if err != nil && ctx.Err() == nil {
+			log.Printf("%s: %v", p.ProductID(), err)
+		}
+		snap.obs = obs
+	})
+
+	all, err := s.bom.Frames(ctx, p.Site)
+	if err == nil {
+		snap.frames = all[p.Suffix]
+		if n := len(snap.frames); n > 0 {
+			fetch(snap.frames[n-1].File, func(i image.Image) { snap.radar = i })
+		}
+	}
+	wg.Wait()
+	return snap, errors.Join(append(errs, err)...)
+}
+
+func (s *Server) decode(ctx context.Context, file string) (image.Image, error) {
+	data, err := s.bom.Image(ctx, file)
+	if err != nil {
+		return nil, err
+	}
+	return png.Decode(bytes.NewReader(data))
+}
+
+// picture draws the page's default view of the latest image.
+func (s *snapshot) picture(style render.Style) ([]byte, error) {
+	layers := []image.Image{
+		style.Apply(s.legend, s.Kind.LegendFile()),
+		s.layer("background", style), s.layer("topography", style),
+	}
+	if s.radar != nil {
+		layers = append(layers, style.Apply(s.radar, s.frames[len(s.frames)-1].File))
+	}
+	return render.PNG(render.Stack(append(layers, s.layer("range", style), s.layer("locations", style))...))
+}
+
+func (s *snapshot) layer(name string, style render.Style) image.Image {
+	return style.Apply(s.layers[name], s.LayerFile(name))
+}
+
+type radarJSON struct {
+	ID       string            `json:"id"`
+	Title    string            `json:"title"`
+	Radar    string            `json:"radar"`
+	State    string            `json:"state"`
+	Lat      float64           `json:"lat"`
+	Lon      float64           `json:"lon"`
+	Timezone string            `json:"timezone"`
+	RangeKm  int               `json:"range_km"`
+	Stale    bool              `json:"stale"` // images have stopped arriving
+	Frames   []frameJSON       `json:"frames"`
+	Layers   map[string]string `json:"layers"`
+	Legend   string            `json:"legend"`
+	Views    []viewJSON        `json:"views"`
+	Nearby   []nearbyJSON      `json:"nearby"`
+	Obs      []bom.Observation `json:"observations"`
+	ObsError string            `json:"observations_error,omitempty"`
+	Official string            `json:"official_page"`
+}
+
+type frameJSON struct {
+	URL  string    `json:"url"`
+	Time time.Time `json:"time"`
+}
+
+type viewJSON struct {
+	ID        string `json:"id"`
+	Label     string `json:"label"`
+	Rainfall  bool   `json:"rainfall"`
+	Available bool   `json:"available"`
+}
+
+type nearbyJSON struct {
+	ID        string  `json:"id"`
+	Name      string  `json:"name"`
+	Direction string  `json:"direction"`
+	Km        float64 `json:"distance_km"`
+}
+
+func (s *Server) apiRadar(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.product(r)
+	if !ok {
+		http.Error(w, "No such radar.", http.StatusNotFound)
+		return
+	}
+	s.writeRadar(w, r, p)
+}
+
+func (s *Server) writeRadar(w http.ResponseWriter, r *http.Request, p bom.Product) {
+	all, err := s.bom.Frames(r.Context(), p.Site)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	frames := all[p.Suffix]
+	out := radarJSON{
+		ID: p.ProductID(), Title: p.Title(), Radar: p.FullName, State: p.State,
+		Lat: p.Lat, Lon: p.Lon, Timezone: p.Location().String(), RangeKm: p.RangeKm,
+		Stale:    bom.Stale(frames, time.Now()),
+		Frames:   []frameJSON{},
+		Layers:   map[string]string{},
+		Legend:   "/bom/" + p.Kind.LegendFile(),
+		Nearby:   []nearbyJSON{},
+		Obs:      []bom.Observation{},
+		Official: officialPage(p),
+	}
+	for _, f := range frames {
+		out.Frames = append(out.Frames, frameJSON{"/bom/" + f.File, f.Time})
+	}
+	for _, l := range bom.LayerNames {
+		out.Layers[l] = "/bom/" + p.LayerFile(l)
+	}
+	for _, v := range bom.Views {
+		id := bom.Product{Site: p.Site, View: v}.ProductID()
+		out.Views = append(out.Views, viewJSON{id, v.Label, v.Kind == bom.Rainfall, len(all[v.Suffix]) > 0})
+	}
+	for _, n := range p.Nearby() {
+		// Stay on the same scale when moving to a neighbour.
+		id := bom.Product{Site: n.Site, View: p.View}.ProductID()
+		out.Nearby = append(out.Nearby, nearbyJSON{id, n.Name, n.Direction, n.Km})
+	}
+	obs, err := s.bom.Observations(r.Context(), p)
+	if err != nil {
+		log.Printf("%s: %v", p.ProductID(), err)
+		out.ObsError = err.Error()
+	}
+	out.Obs = append(out.Obs, obs...)
+	writeJSON(w, out)
+}
+
+func (s *Server) apiRadars(w http.ResponseWriter, r *http.Request) {
+	type site struct {
+		ID    string  `json:"id"`
+		Slug  string  `json:"slug"`
+		Name  string  `json:"name"`
+		State string  `json:"state"`
+		Lat   float64 `json:"lat"`
+		Lon   float64 `json:"lon"`
+	}
+	var out []site
+	for _, b := range bom.Sites {
+		out = append(out, site{b.ID, b.Slug(), b.FullName, b.State, b.Lat, b.Lon})
+	}
+	slices.SortStableFunc(out, func(a, b site) int {
+		return strings.Compare(a.State+a.Name, b.State+b.Name)
+	})
+	writeJSON(w, out)
+}
+
+func (s *Server) apiPalettes(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, render.Schemes)
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	enc.Encode(v)
+}
+
+// officialPage is the page this one stands in for, which also has notices of
+// planned outages that the FTP server does not.
+func officialPage(p bom.Product) string {
+	return "https://reg.bom.gov.au/products/" + p.ProductID() + ".loop.shtml"
+}

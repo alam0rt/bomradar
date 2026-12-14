@@ -1,0 +1,63 @@
+// Command bomradar serves the Bureau of Meteorology's radar loops from your
+// own machine, to browsers and to curl.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/alam0rt/bomradar/internal/bom"
+	"github.com/alam0rt/bomradar/internal/server"
+)
+
+// version is set when building a release.
+var version = "development"
+
+func main() {
+	addr := flag.String("addr", "127.0.0.1:8023", "address to listen on; use :8023 to allow other machines")
+	homeID := flag.String("home", "IDR023", "product to show at /, by the Bureau's ID")
+	showVersion := flag.Bool("version", false, "print the version and exit")
+	flag.Parse()
+	if *showVersion {
+		fmt.Println(version)
+		return
+	}
+
+	home, ok := bom.ParseProduct(*homeID)
+	if !ok {
+		log.Fatalf("unknown product %q: expected something like IDR023", *homeID)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	srv := &http.Server{
+		Addr:              *addr,
+		Handler:           server.New(bom.NewClient(bom.DefaultServer), home),
+		ReadHeaderTimeout: 10 * time.Second,
+		WriteTimeout:      2 * time.Minute, // the Bureau's server can be slow
+		IdleTimeout:       2 * time.Minute,
+		// Ends animations, which would otherwise hold up shutdown.
+		BaseContext: func(net.Listener) context.Context { return ctx },
+	}
+	go func() {
+		<-ctx.Done()
+		timeout, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		srv.Shutdown(timeout)
+	}()
+
+	log.Printf("%s radar at http://%s", home.Name, *addr)
+	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		log.Fatal(err)
+	}
+}
