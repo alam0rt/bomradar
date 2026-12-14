@@ -3,6 +3,7 @@
 The Bureau of Meteorology's old radar loop pages, served from your own machine
 to a browser or to `curl`, with a few extras:
 
+- a street map to drag and zoom, down to your own street, with the rain on top
 - colour palettes for the rain, two of them colour-blind friendly
 - dark mode, map included
 - adjustable rain opacity
@@ -30,6 +31,7 @@ Start `bomradar`, then browse to <http://localhost:8023>, or:
 |------------|------------------|-------------------------------------------|
 | `-addr`    | `127.0.0.1:8023` | Use `:8023` to let other machines connect |
 | `-home`    | `IDR023`         | What `/` shows, by the Bureau's product ID |
+| `-tiles`   | OpenStreetMap's  | Where browsers get the street map, like `https://tile.openstreetmap.org/{z}/{x}/{y}.png`; empty for none |
 | `-version` |                  | Print the version and exit                |
 
 Or with Docker:
@@ -46,27 +48,50 @@ Or with Docker:
 | `?format=png`, `?format=json`        | The latest image; everything as data        |
 | `?palette=nexrad`, `?dark`           | Colours, for text and pictures              |
 | `/products/IDR023.loop.shtml`        | Redirects, so old links work with a new host |
-| `/api/IDR023`, `/api/radars`, `/api/palettes` | What the page itself uses          |
+| `/api/IDR023`, `/api/radars`, `/api/palettes`, `/api/map` | What the page itself uses          |
 
 Text output needs a terminal with 24-bit colour. Doppler wind always has the
 Bureau's colours, because the two ends of its scale are opposite directions.
 
-Your location for "Find my radar" stays in your browser. Browsers only offer it
-on https sites and localhost.
+Your location, for "Find my radar" and "Zoom to my location", is kept in your
+browser and not sent to this server. Browsers only offer it on https sites and
+localhost.
+
+Animations in the terminal stop after an hour. Ten can run at once, and three
+for any one address. Behind a proxy, have it send the visitor's address as
+`X-Real-IP`, or everybody counts as one.
+
+## The street map
+
+Choose "Streets" above the map. The radar images are reshaped to fit, as the
+Bureau's maps and web maps are drawn in different projections.
+
+Zooming in does not make the radar any sharper: each square of rain is 500 m
+across in the 64 km view, 1 km at 128 km, 2 km at 256 km and 4 km at 512 km.
+The view stays put when you switch between them.
+
+Browsers fetch the map from OpenStreetMap themselves, so OpenStreetMap can see
+which places they look at. Nothing is fetched from there until somebody chooses
+the street map. Their server is free to use but
+[has rules](https://operations.osmfoundation.org/policies/tiles/) and no
+guarantees; for a busy site, set `-tiles` to another one.
 
 ## Where the data comes from
 
 Everything comes from the Bureau's public FTP server, `ftp.bom.gov.au`, when
 somebody asks for it, and is cached in memory. The website itself asks not to be
-read by programs (`robots.txt`), so it is not used. That means:
+read by programs (`robots.txt`), so it is not used.
 
-- Notices about planned radar maintenance are not shown. If images stop
-  arriving the page says so, and links to the official one.
-- The national composite view is not included.
+Notices about planned radar maintenance and the national view are not shown. If
+images stop arriving the page says so, and links to the official one.
 
 Images and observations are © Commonwealth of Australia, Bureau of Meteorology,
 and none are included here. Check the [Bureau's terms](http://www.bom.gov.au/copyright)
 before making this available to the public.
+
+The street map is © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)
+and shown with [Leaflet](https://leafletjs.com), which is included under its own
+[licence](internal/server/static/leaflet-LICENSE.txt).
 
 ## Code
 

@@ -22,9 +22,14 @@ import (
 // version is set when building a release.
 var version = "development"
 
+// shutdownTimeout is how long requests have to finish when the program is told
+// to stop. One that needs the Bureau's server can take several seconds.
+const shutdownTimeout = 10 * time.Second
+
 func main() {
 	addr := flag.String("addr", "127.0.0.1:8023", "address to listen on; use :8023 to allow other machines")
 	homeID := flag.String("home", "IDR023", "product to show at /, by the Bureau's ID")
+	tiles := flag.String("tiles", server.DefaultTiles, "where browsers get the street map, as OpenStreetMap tiles; empty for no street map")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 	if *showVersion {
@@ -37,27 +42,46 @@ func main() {
 		log.Fatalf("unknown product %q: expected something like IDR023", *homeID)
 	}
 
+	handler, err := server.New(bom.NewClient(bom.DefaultServer), home, *tiles)
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	context.AfterFunc(ctx, stop) // so that a second Ctrl-C does not wait
 
 	srv := &http.Server{
 		Addr:              *addr,
-		Handler:           server.New(bom.NewClient(bom.DefaultServer), home),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		WriteTimeout:      2 * time.Minute, // the Bureau's server can be slow
 		IdleTimeout:       2 * time.Minute,
-		// Ends animations, which would otherwise hold up shutdown.
-		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
-	go func() {
-		<-ctx.Done()
-		timeout, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		srv.Shutdown(timeout)
-	}()
-
-	log.Printf("%s radar at http://%s", home.Name, *addr)
-	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+	srv.RegisterOnShutdown(handler.EndLoops)
+	listener, err := net.Listen("tcp", *addr)
+	if err != nil {
 		log.Fatal(err)
 	}
+	log.Printf("%s radar at http://%s", home.Name, *addr)
+	if err := serve(ctx, srv, listener); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// serve answers requests until ctx ends, and then finishes those it has.
+func serve(ctx context.Context, srv *http.Server, listener net.Listener) error {
+	failed := make(chan error, 1)
+	go func() { failed <- srv.Serve(listener) }()
+	select {
+	case err := <-failed:
+		return err
+	case <-ctx.Done():
+	}
+	timeout, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	if err := srv.Shutdown(timeout); !errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	log.Print("Stopping with requests unanswered")
+	return nil
 }

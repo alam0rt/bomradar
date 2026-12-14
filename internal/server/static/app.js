@@ -24,11 +24,17 @@ $('dark').onchange = () => {
   recolour();
 };
 
-$('opacity').value = localStorage.getItem('opacity') || '100';
+// The street map has its own opacity: solid rain would hide the streets.
+const opacityKey = () => street ? 'street-opacity' : 'opacity';
 $('opacity').oninput = () => {
-  localStorage.setItem('opacity', $('opacity').value);
-  frameBox.style.opacity = $('opacity').value / 100;
+  localStorage.setItem(opacityKey(), $('opacity').value);
+  setOpacity();
 };
+
+function setOpacity() {
+  $('opacity').value = localStorage.getItem(opacityKey()) || (street ? '60' : '100');
+  (street ? street.canvas : frameBox).style.opacity = $('opacity').value / 100;
+}
 
 let palette = localStorage.getItem('palette') || 'bureau';
 $('palette').onchange = () => {
@@ -51,14 +57,15 @@ async function listPalettes() {
   }
 }
 
-// The server does the colouring, so that it is the same for every client.
-function styleQuery() {
+// The server does the colouring, so that it is the same for every client. Dark
+// only matters to the Bureau's maps and captions, not to the street map.
+function styleQuery(dark = $('dark').checked) {
   const query = [];
   if (palette !== 'bureau') query.push('palette=' + encodeURIComponent(palette));
-  if ($('dark').checked) query.push('dark');
+  if (dark) query.push('dark');
   return query.join('&');
 }
-const styled = url => styleQuery() ? `${url}?${styleQuery()}` : url;
+const styled = (url, dark) => styleQuery(dark) ? `${url}?${styleQuery(dark)}` : url;
 
 function recolour() {
   $('picture').href = `?format=png${styleQuery() && '&' + styleQuery()}`;
@@ -81,12 +88,15 @@ const above = [
 const features = [['observations', 'Weather observations', false], ['here', 'My location', true], ...below, ...above];
 
 const map = $('map');
+let street; // the StreetMap, while it is shown
 const layerImages = {};
 const frameBox = element('div', { className: 'frames' });
+const streetBox = element('div', { className: 'street', hidden: true });
+const marks = element('div', { className: 'marks' });
 const stationBox = element('div');
 const originMark = element('div', { className: 'origin', hidden: true });
 const hereMark = element('div', { className: 'here', hidden: true, title: 'Your location' });
-frameBox.style.opacity = $('opacity').value / 100;
+setOpacity();
 
 function addLayer(name) {
   layerImages[name] = element('img', { alt: '', hidden: true });
@@ -97,7 +107,8 @@ addLayer('background');
 below.forEach(([name]) => addLayer(name));
 map.append(frameBox);
 above.forEach(([name]) => addLayer(name));
-map.append(stationBox, hereMark, originMark);
+marks.append(stationBox, hereMark, originMark);
+map.append(streetBox, marks);
 
 const defaults = Object.fromEntries(features.map(([name, , on]) => [name, on]));
 const shown = { ...defaults, ...JSON.parse(localStorage.getItem('features') || '{}') };
@@ -119,13 +130,17 @@ $('show-all').onclick = () => setAll(true);
 $('reset').onclick = () => setFeatures(defaults);
 
 function drawLayers() {
-  for (const [name] of features) $('f-' + name).checked = shown[name];
+  for (const [name] of features) {
+    $('f-' + name).checked = shown[name];
+    $('f-' + name).disabled = Boolean(street) && !streetFeatures.includes(name);
+  }
   map.classList.toggle('with-observations', shown.observations);
-  drawHere();
+  street?.showRings(shown.range);
   if (!radar) return;
+  drawHere();
   const urls = { ...radar.layers, legend: radar.legend };
   for (const [name, img] of Object.entries(layerImages)) {
-    const on = name === 'legend' || name === 'background' || shown[name];
+    const on = name === 'legend' || !street && (name === 'background' || shown[name]);
     img.hidden = !on;
     // Fetch only the layers that have been asked for.
     if (on && img.getAttribute('src') !== styled(urls[name])) {
@@ -133,6 +148,64 @@ function drawLayers() {
       img.src = styled(urls[name]);
     }
   }
+}
+
+// ---- Street map ----
+
+const streetFeatures = ['observations', 'here', 'range']; // the map has the rest
+
+async function offerStreets() {
+  const { tiles } = await (await fetch('/api/map')).json();
+  if (!tiles) return;
+  $('bases').hidden = false;
+  $('base-bureau').onclick = () => { localStorage.setItem('base', 'bureau'); showBureau(); };
+  $('base-street').onclick = () => { localStorage.setItem('base', 'street'); showStreets(tiles); };
+  if (localStorage.getItem('base') === 'street') await showStreets(tiles);
+}
+
+let leaflet; // a promise, once asked for
+
+async function showStreets(tiles) {
+  try {
+    await (leaflet ??= loadLeaflet());
+  } catch (e) {
+    leaflet = null;
+    return notice(`Could not open the street map: ${e.message}`);
+  }
+  if (street || localStorage.getItem('base') !== 'street') return; // clicked again meanwhile
+  streetBox.hidden = false;
+  street = new StreetMap(streetBox, tiles, {
+    onMove: zooming => { marks.hidden = Boolean(zooming); if (!zooming) placeMarks(); },
+    onClick: place => setOrigin(pixelAt(place), true),
+    onMine: () => findMe(me => {
+      if (!street) return;
+      street.showMine(me);
+      if (!onImage(pixelAt(me))) goToNearest(me); // which opens at the same place
+    }),
+    onFail: () => { showBureau(); notice('The street map is not available at the moment, so this is the Bureau\'s.'); },
+  });
+  if (radar) street.setRadar();
+  baseChanged();
+}
+
+function showBureau() {
+  street?.map.remove();
+  street = null;
+  streetBox.replaceChildren();
+  streetBox.hidden = true;
+  marks.hidden = false;
+  baseChanged();
+}
+
+function baseChanged() {
+  $('base-street').setAttribute('aria-pressed', Boolean(street));
+  $('base-bureau').setAttribute('aria-pressed', !street);
+  frameBox.hidden = Boolean(street);
+  setOpacity();
+  drawLayers();
+  if (!radar) return;
+  setFrames();
+  placeMarks();
 }
 
 // ---- Animation ----
@@ -156,9 +229,10 @@ function setFrames() {
   const atEnd = current >= frames.length - 1;
   const currentTime = frames[current]?.time.getTime();
   frames = radar.frames.slice(-Number($('length').value)).map(({ url, time }) => {
-    url = styled(url);
+    url = styled(url, $('dark').checked && !street);
     if (old.has(url)) return old.get(url);
     const frame = { url, time: new Date(time), img: element('img', { alt: '', src: url }) };
+    frame.img.onload = () => { if (frame === frames[current]) street?.show(frame.img); };
     frame.img.onerror = () => { // try again at the next refresh
       frames = frames.filter(f => f !== frame);
       frame.img.remove();
@@ -175,6 +249,7 @@ function showFrame(i) {
   current = Math.max(i, 0);
   const frame = frames[current];
   frames.forEach(f => f.img.classList.toggle('shown', f === frame));
+  street?.show(frame?.img);
   $('frame-number').textContent = frame ? `Frame ${current + 1} of ${frames.length}` : 'No images';
   $('frame-time').textContent = frame ? localTime(frame.time) : '';
 }
@@ -231,6 +306,7 @@ $('sweep').onclick = () => {
 
 document.addEventListener('keydown', e => {
   if (e.ctrlKey || e.altKey || e.metaKey || e.target.closest('select, input')) return;
+  if (e.key !== ' ' && e.target.closest('.street')) return; // the same keys move and zoom it
   const button = { ArrowLeft: 'back', ArrowRight: 'forward', ' ': 'play', '-': 'slower', '+': 'faster', '=': 'faster' }[e.key];
   // Space already presses whichever button has focus.
   if (!button || (e.key === ' ' && e.target.closest('button, a'))) return;
@@ -242,10 +318,15 @@ document.addEventListener('keydown', e => {
 
 const origin = { x: imageSize / 2, y: imageSize / 2 }; // in image pixels
 
+// Where the pointer is in image pixels, or null when it is over the legend.
 function pointerPosition(e) {
   const box = map.getBoundingClientRect();
   const scale = imageSize / box.width;
-  return { x: (e.clientX - box.left) * scale, y: (e.clientY - box.top) * scale };
+  const point = { x: (e.clientX - box.left) * scale, y: (e.clientY - box.top) * scale };
+  if (point.y > imageSize) return null;
+  if (!street) return point;
+  const { lat, lng } = street.map.mouseEventToLatLng(e);
+  return pixelAt({ lat, lon: lng });
 }
 
 // How far b is from a, in km east and north.
@@ -291,8 +372,8 @@ function kmBetween(a, b) {
 }
 
 map.addEventListener('pointermove', e => {
-  const point = pointerPosition(e);
-  if (!radar || point.y > imageSize) return clearPointer();
+  const point = radar && pointerPosition(e);
+  if (!point) return clearPointer();
   const from = offset(origin, point);
   const { lat, lon } = coordinates(point);
   $('p-east').textContent = eastText(from.east);
@@ -311,14 +392,15 @@ map.addEventListener('pointerleave', clearPointer);
 function setOrigin(point, marked) {
   Object.assign(origin, point);
   originMark.hidden = !marked;
-  place(originMark, point);
+  place(originMark, origin);
   const from = offset({ x: imageSize / 2, y: imageSize / 2 }, point);
   $('o-east').textContent = eastText(from.east);
   $('o-north').textContent = northText(from.north);
 }
 map.addEventListener('click', e => {
+  if (!radar || street) return; // the street map can tell a click from the end of a drag
   const point = pointerPosition(e);
-  if (radar && point.y <= imageSize) setOrigin(point, true);
+  if (point) setOrigin(point, true);
 });
 $('reset-origin').onclick = () => radar && setOrigin({ x: imageSize / 2, y: imageSize / 2 }, false);
 
@@ -327,28 +409,53 @@ $('reset-origin').onclick = () => radar && setOrigin({ x: imageSize / 2, y: imag
 // Kept in this browser and never sent to the server.
 const here = () => JSON.parse(localStorage.getItem('here') || 'null');
 
+const onImage = ({ x, y }) => x >= 0 && x < imageSize && y >= 0 && y < imageSize;
+
 function drawHere() {
   const point = radar && here() && pixelAt(here());
-  hereMark.hidden = !(point && shown.here && point.x >= 0 && point.x <= imageSize && point.y >= 0 && point.y <= imageSize);
+  hereMark.hidden = !(point && shown.here && (street || onImage(point)));
   if (point) place(hereMark, point);
 }
 
-$('locate').onclick = () => {
+function findMe(then) {
   if (!window.isSecureContext) return notice('Browsers only share your location with https sites and localhost.');
   navigator.geolocation.getCurrentPosition(({ coords }) => {
     const me = { lat: coords.latitude, lon: coords.longitude };
     localStorage.setItem('here', JSON.stringify(me));
-    const nearest = sites.reduce((a, b) => kmBetween(me, b) < kmBetween(me, a) ? b : a);
-    const id = `IDR${nearest.id}${viewSuffix}`;
-    if (id === productID) setFeatures({ here: true });
-    else location.href = '/' + id;
-  }, e => notice(`Could not find your location: ${e.message || 'no reason given'}`), { timeout: 15_000 });
-};
+    setFeatures({ here: true });
+    then(me);
+  }, e => notice(`Could not find your location: ${e.message || 'no reason given'}`), { timeout: 15_000, enableHighAccuracy: Boolean(street) }); // to find the street
+}
+
+function goToNearest(me) {
+  const nearest = sites.filter(s => !s.backup).reduce((a, b) => kmBetween(me, b) < kmBetween(me, a) ? b : a);
+  const id = `IDR${nearest.id}${viewSuffix}`;
+  if (id !== productID) location.href = '/' + id;
+}
+$('locate').onclick = () => findMe(goToNearest);
+
+// ---- Marks on the map ----
+
+// Where a point of the image is on the map shown, on the same scale.
+function shownAt(point) {
+  if (!street) return point;
+  const at = street.map.latLngToContainerPoint(street.latLng(point));
+  const scale = imageSize / street.map.getSize().x;
+  return { x: at.x * scale, y: at.y * scale };
+}
 
 // Percentages keep things in place when the map is scaled down.
-function place(e, { x, y }) {
+function place(e, point) {
+  const { x, y } = shownAt(point);
   e.style.left = `${100 * x / imageSize}%`;
-  e.style.top = `${100 * y / 557}%`;
+  e.style.top = `${100 * y / imageSize}%`;
+}
+
+function placeMarks() {
+  if (!radar) return;
+  drawHere();
+  place(originMark, origin);
+  placeStations();
 }
 
 // ---- Observations ----
@@ -356,23 +463,27 @@ function place(e, { x, y }) {
 const number = (v, digits = 0) => v == null ? '' : v.toFixed(digits);
 const windText = o => o.wind_kmh == null ? '' : o.wind_kmh === 0 ? 'calm' : `${o.wind_dir ?? ''} ${number(o.wind_kmh)}`.trim();
 
-function drawObservations() {
+let stations = []; // { o, mark }, nearest to the radar first
+
+function placeStations() {
   const taken = [];
-  const marks = [], rows = [];
-  for (const o of radar.observations) {
+  for (const { o, mark } of stations) {
+    place(mark, o);
+    const at = shownAt(o);
+    // Nearer stations win the space. Keep off the Bureau's copyright banner too.
+    const fits = (street || at.y > 26) && !taken.some(t => Math.abs(t.x - at.x) < 50 && Math.abs(t.y - at.y) < 22);
+    if (fits) taken.push(at);
+    mark.classList.toggle('fits', fits);
+  }
+}
+
+function drawObservations() {
+  const rows = [];
+  stations = radar.observations.map(o => {
     const mark = element('div', { className: 'station' },
       element('i', { className: 'temp', textContent: number(o.temp_c) }),
       element('i', { className: 'wind', textContent: windText(o) }),
       element('i', { className: 'rain', textContent: o.rain_since_9am_mm ? number(o.rain_since_9am_mm, 1) : '' }));
-    place(mark, o);
-    // The list is nearest first, so nearer stations win the space. Keep off
-    // the copyright banner too.
-    if (o.y > 26 && !taken.some(t => Math.abs(t.x - o.x) < 50 && Math.abs(t.y - o.y) < 22)) {
-      taken.push(o);
-      mark.classList.add('fits');
-    }
-    marks.push(mark);
-
     const wind = windText(o) + (o.wind_kmh && o.gust_kmh != null ? `, gust ${number(o.gust_kmh)}` : '');
     const row = element('tr', {},
       element('td', { textContent: o.name }),
@@ -387,8 +498,10 @@ function drawObservations() {
     row.onmouseenter = () => mark.classList.add('picked');
     row.onmouseleave = () => mark.classList.remove('picked');
     rows.push(row);
-  }
-  stationBox.replaceChildren(...marks);
+    return { o, mark };
+  });
+  stationBox.replaceChildren(...stations.map(s => s.mark));
+  placeStations();
   $('observations').replaceChildren(...rows);
   $('obs-note').textContent = radar.observations_error ? 'Some observations could not be loaded.'
     : rows.length ? 'Rain is since 9 am. Point at a station to find it on the map.'
@@ -433,6 +546,7 @@ function notice(text) {
 }
 
 async function refresh() {
+  const first = !radar;
   try {
     const reply = await fetch('/api/' + productID);
     if (!reply.ok) throw new Error(await reply.text());
@@ -445,6 +559,7 @@ async function refresh() {
   if (!newest) notice('There are no images from this radar at the moment. It may be down: check its page on the Bureau\'s site.');
   else if (radar.stale) notice(`No new images since ${localTime(new Date(newest.time))}. The radar may be down: check its page on the Bureau's site.`);
   else notice('');
+  if (first) street?.setRadar();
   drawPage();
   drawLayers();
   drawObservations();
@@ -479,4 +594,5 @@ recolour();
 setPlaying(true);
 listPalettes();
 listRadars();
+offerStreets();
 refresh();

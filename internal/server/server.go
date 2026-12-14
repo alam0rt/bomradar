@@ -8,7 +8,9 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
+	"image/color"
 	"image/png"
 	"io/fs"
 	"log"
@@ -32,21 +34,51 @@ type Server struct {
 	home bom.Product
 	mux  *http.ServeMux
 
-	loops chan struct{} // holds one value for each animation being sent
+	tiles  string // address of the street map's tiles, or ""
+	policy string // Content-Security-Policy
+
+	loops      loopLimit
+	loopsEnded context.Context
+	recoloured pngCache
+
+	// EndLoops ends all animations, which would otherwise hold up shutdown.
+	EndLoops context.CancelFunc
 }
 
-// maxLoops limits animations, which unlike other requests do not end.
-const maxLoops = 10
+// DefaultTiles is OpenStreetMap's own tile server. Browsers fetch from it
+// directly, as its usage policy prefers:
+// https://operations.osmfoundation.org/policies/tiles/
+const DefaultTiles = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
 
-// New returns a handler that shows home at the root URL.
-func New(client *bom.Client, home bom.Product) *Server {
-	s := &Server{bom: client, home: home, mux: http.NewServeMux(), loops: make(chan struct{}, maxLoops)}
+// New returns a handler that shows home at the root URL. The street map uses
+// tiles, an address like DefaultTiles, or is not offered if that is empty.
+func New(client *bom.Client, home bom.Product, tiles string) (*Server, error) {
+	s := &Server{
+		bom: client, home: home, mux: http.NewServeMux(),
+		tiles: tiles, policy: "default-src 'self'",
+	}
+	s.loopsEnded, s.EndLoops = context.WithCancel(context.Background())
+	if tiles != "" {
+		origin, err := tileOrigin(tiles)
+		if err != nil {
+			return nil, err
+		}
+		// Leaflet swaps tiles it no longer needs for an empty data: image.
+		s.policy += "; img-src 'self' data: " + origin
+	}
 	static, err := fs.Sub(staticFiles, "static")
 	if err != nil {
 		panic(err)
 	}
-	s.mux.Handle("GET /static/{file}", http.StripPrefix("/static/", http.FileServerFS(static)))
+	files := http.StripPrefix("/static/", http.FileServerFS(static))
+	s.mux.HandleFunc("GET /static/{file}", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.PathValue("file"), "leaflet-") { // has its version in its name
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		}
+		files.ServeHTTP(w, r)
+	})
 	s.mux.HandleFunc("GET /bom/{file}", s.image)
+	s.mux.HandleFunc("GET /api/map", s.apiMap)
 	s.mux.HandleFunc("GET /api/palettes", s.apiPalettes)
 	s.mux.HandleFunc("GET /api/radars", s.apiRadars)
 	s.mux.HandleFunc("GET /api/{radar}", s.apiRadar)
@@ -55,12 +87,29 @@ func New(client *bom.Client, home bom.Product) *Server {
 	s.mux.HandleFunc("GET /{$}", s.radar)
 	s.mux.HandleFunc("GET /{radar}", s.radar)
 	s.mux.HandleFunc("GET /{radar}/{view}", s.radar)
-	return s
+	return s, nil
+}
+
+// tileOrigin returns the scheme and host of a tile address.
+func tileOrigin(tiles string) (string, error) {
+	u, err := url.Parse(tiles)
+	if err != nil {
+		return "", err
+	}
+	if u.Scheme != "https" && u.Scheme != "http" || u.Host == "" || strings.ContainsAny(u.Host, "{}; ,'\"") {
+		return "", fmt.Errorf("tile address %q should start with https:// and a plain host name", tiles)
+	}
+	for _, part := range []string{"{z}", "{x}", "{y}"} {
+		if !strings.Contains(tiles, part) {
+			return "", fmt.Errorf("tile address %q has no %s", tiles, part)
+		}
+	}
+	return u.Scheme + "://" + u.Host, nil
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'")
+	w.Header().Set("Content-Security-Policy", s.policy)
 	w.Header().Set("Cache-Control", "no-cache")
 	s.mux.ServeHTTP(w, r)
 }
@@ -157,10 +206,14 @@ func (s *Server) image(w http.ResponseWriter, r *http.Request) {
 	file := r.PathValue("file")
 	data, err := s.bom.Image(r.Context(), file)
 	if err == nil && !style.Plain() {
-		var img image.Image
-		if img, err = png.Decode(bytes.NewReader(data)); err == nil {
-			data, err = render.PNG(style.Apply(img, file))
-		}
+		key := fmt.Sprintf("%s %s %t", file, style.Scheme.Slug, style.Dark)
+		data, err = s.recoloured.get(key, data, func() ([]byte, error) {
+			img, err := png.Decode(bytes.NewReader(data))
+			if err != nil {
+				return nil, err
+			}
+			return render.PNG(style.Apply(img, file))
+		})
 	}
 	if err != nil {
 		s.fail(w, r, err)
@@ -203,54 +256,69 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 type snapshot struct {
 	bom.Product
 	frames []bom.Frame
-	layers map[string]image.Image
-	legend image.Image
-	radar  image.Image // latest image; nil if there are none
+	layers map[string]image.Image // all the same size; blank if missing
+	legend image.Image            // nil if missing
+	radar  image.Image            // latest image; nil if there are none
 	obs    []bom.Observation
 }
 
-// snapshot fetches a product's images and weather. Missing observations are
-// logged, not fatal: the radar is still worth showing.
+// snapshot fetches a product's images and weather. Only the radar itself has to
+// be there: it is still worth showing without some of the map, the legend or
+// the weather, so those are logged if missing.
 func (s *Server) snapshot(ctx context.Context, p bom.Product) (*snapshot, error) {
-	snap := &snapshot{Product: p, layers: map[string]image.Image{}}
+	all, err := s.bom.Frames(ctx, p.Site)
+	if err != nil {
+		return nil, err
+	}
+	snap := &snapshot{Product: p, frames: all[p.Suffix], layers: map[string]image.Image{}}
 	var (
-		wg   sync.WaitGroup
-		mu   sync.Mutex
-		errs []error
+		wg sync.WaitGroup
+		mu sync.Mutex // for snap.layers
 	)
-	fetch := func(file string, set func(image.Image)) {
-		wg.Go(func() {
-			img, err := s.decode(ctx, file)
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				errs = append(errs, err)
-				return
-			}
-			set(img)
-		})
-	}
-	for _, name := range []string{"background", "topography", "range", "locations"} {
-		fetch(p.LayerFile(name), func(i image.Image) { snap.layers[name] = i })
-	}
-	fetch(p.Kind.LegendFile(), func(i image.Image) { snap.legend = i })
-	wg.Go(func() {
-		obs, err := s.bom.Observations(ctx, p)
-		if err != nil && ctx.Err() == nil {
+	missing := func(err error) {
+		if ctx.Err() == nil {
 			log.Printf("%s: %v", p.ProductID(), err)
 		}
-		snap.obs = obs
-	})
-
-	all, err := s.bom.Frames(ctx, p.Site)
-	if err == nil {
-		snap.frames = all[p.Suffix]
-		if n := len(snap.frames); n > 0 {
-			fetch(snap.frames[n-1].File, func(i image.Image) { snap.radar = i })
+	}
+	for _, name := range []string{"background", "topography", "range", "locations"} {
+		wg.Go(func() {
+			img, err := s.decode(ctx, p.LayerFile(name))
+			if err != nil {
+				missing(err)
+				img = blankLayer(name)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			snap.layers[name] = img
+		})
+	}
+	wg.Go(func() {
+		var err error
+		if snap.legend, err = s.decode(ctx, p.Kind.LegendFile()); err != nil {
+			missing(err)
 		}
+	})
+	wg.Go(func() {
+		var err error
+		if snap.obs, err = s.bom.Observations(ctx, p); err != nil {
+			missing(err)
+		}
+	})
+	if n := len(snap.frames); n > 0 {
+		snap.radar, err = s.decode(ctx, snap.frames[n-1].File)
 	}
 	wg.Wait()
-	return snap, errors.Join(append(errs, err)...)
+	return snap, err
+}
+
+// blankLayer stands in for a map layer that is missing: plain land for the
+// background, which the others go on top of, and otherwise nothing at all.
+func blankLayer(name string) image.Image {
+	colour := color.RGBA{}
+	if name == "background" {
+		colour = color.RGBA{231, 220, 189, 255} // the Bureau's
+	}
+	return image.NewPaletted(image.Rect(0, 0, bom.ImageSize, bom.ImageSize), color.Palette{colour})
 }
 
 func (s *Server) decode(ctx context.Context, file string) (image.Image, error) {
@@ -263,10 +331,11 @@ func (s *Server) decode(ctx context.Context, file string) (image.Image, error) {
 
 // picture draws the page's default view of the latest image.
 func (s *snapshot) picture(style render.Style) ([]byte, error) {
-	layers := []image.Image{
-		style.Apply(s.legend, s.Kind.LegendFile()),
-		s.layer("background", style), s.layer("topography", style),
+	var layers []image.Image
+	if s.legend != nil {
+		layers = append(layers, style.Apply(s.legend, s.Kind.LegendFile()))
 	}
+	layers = append(layers, s.layer("background", style), s.layer("topography", style))
 	if s.radar != nil {
 		layers = append(layers, style.Apply(s.radar, s.frames[len(s.frames)-1].File))
 	}
@@ -367,6 +436,11 @@ func (s *Server) writeRadar(w http.ResponseWriter, r *http.Request, p bom.Produc
 	writeJSON(w, out)
 }
 
+// apiMap tells the page where to get its street map.
+func (s *Server) apiMap(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, map[string]string{"tiles": s.tiles})
+}
+
 func (s *Server) apiRadars(w http.ResponseWriter, r *http.Request) {
 	type site struct {
 		ID    string  `json:"id"`
@@ -375,10 +449,12 @@ func (s *Server) apiRadars(w http.ResponseWriter, r *http.Request) {
 		State string  `json:"state"`
 		Lat   float64 `json:"lat"`
 		Lon   float64 `json:"lon"`
+		// Backup radars only work while the main one nearby does not.
+		Backup bool `json:"backup"`
 	}
 	var out []site
 	for _, b := range bom.Sites {
-		out = append(out, site{b.ID, b.Slug(), b.FullName, b.State, b.Lat, b.Lon})
+		out = append(out, site{b.ID, b.Slug(), b.FullName, b.State, b.Lat, b.Lon, b.Backup})
 	}
 	slices.SortStableFunc(out, func(a, b site) int {
 		return strings.Compare(a.State+a.Name, b.State+b.Name)
@@ -398,8 +474,8 @@ func writeJSON(w http.ResponseWriter, v any) {
 	enc.Encode(v)
 }
 
-// officialPage is the page this one stands in for, which also has notices of
-// planned outages that the FTP server does not.
+// officialPage is the page this one stands in for, which also says when a
+// radar is down for maintenance.
 func officialPage(p bom.Product) string {
 	return "https://reg.bom.gov.au/products/" + p.ProductID() + ".loop.shtml"
 }

@@ -7,6 +7,7 @@
 <link rel="icon" href="/static/icon.svg">
 <link rel="stylesheet" href="/static/style.css">
 <script src="/static/theme.js"></script>
+<script src="/static/street.js" defer></script>
 <script src="/static/app.js" defer></script>
 </head>
 <body>
@@ -26,6 +27,9 @@
   <nav aria-label="Views">
     <div><b>Radar</b><span id="radar-views"></span></div>
     <div><b>Rainfall</b><span id="rainfall-views"></span></div>
+    <div id="bases" hidden><b>Map</b><span>
+      <button id="base-bureau" aria-pressed="true">Bureau</button>
+      <button id="base-street" aria-pressed="false">Streets (drag and zoom)</button></span></div>
   </nav>
 
   <div class="viewer">
@@ -90,6 +94,7 @@
 </main>
 <footer>
   Radar images, maps and observations: © Commonwealth of Australia, <a href="http://www.bom.gov.au/">Bureau of Meteorology</a>.
+  Street map: © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>, loaded by your browser from their server.
   This is an unofficial viewer. Do not rely on it for safety decisions. In a terminal, try <code id="curl"></code>
 </footer>
 </body>

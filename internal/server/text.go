@@ -1,8 +1,10 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"image"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -51,47 +53,66 @@ func (s *Server) text(w http.ResponseWriter, r *http.Request, p bom.Product, sty
 			s.fail(w, r, err)
 			return
 		}
-		fmt.Fprint(w, snap.header(len(snap.frames)-1, snap.radar), "\n", render.Kitty(data), "\n", snap.footer())
+		fmt.Fprint(w, snap.header(len(snap.frames)-1, snap.summary(snap.radar)), "\n", render.Kitty(data), "\n", snap.footer())
 		return
 	}
 
 	palette := style.Palette(p.Kind)
 	base := render.Stack(snap.layer("background", style), snap.layer("topography", style), snap.layer("range", style))
 	textMap := render.NewTextMap(base, palette, snap.labels(), cols)
-	screen := func(i int, radar image.Image) string {
+	draw := func(radar image.Image) drawing {
+		summary := snap.summary(radar)
 		if radar == nil {
 			radar = image.Transparent
 		}
-		return snap.header(i, radar) + "\n" + textMap.Render(radar) + palette.Legend() + "\n\n" + snap.footer()
+		return drawing{summary, textMap.Render(radar) + palette.Legend() + "\n\n"}
 	}
 	if !query.Has("loop") || len(snap.frames) == 0 {
-		fmt.Fprint(w, screen(len(snap.frames)-1, snap.radar))
+		d := draw(snap.radar)
+		fmt.Fprint(w, snap.header(len(snap.frames)-1, d.summary), "\n", d.picture, snap.footer())
 		return
 	}
-	select {
-	case s.loops <- struct{}{}:
-		defer func() { <-s.loops }()
-		s.loop(w, r, snap, screen)
-	default:
-		http.Error(w, "Too many animations are running. Try again later, or leave out loop.", http.StatusServiceUnavailable)
+	done, problem := s.loops.start(clientAddr(r))
+	if problem != "" {
+		http.Error(w, problem, http.StatusServiceUnavailable)
+		return
 	}
+	defer done()
+	s.loop(w, r, snap, draw)
 }
 
-// loop animates the images until the client hangs up, picking up new ones as
-// they are published.
-func (s *Server) loop(w http.ResponseWriter, r *http.Request, snap *snapshot, screen func(int, image.Image) string) {
-	ctx := r.Context()
+// drawing is the part of the screen that depends only on the radar image.
+type drawing struct{ summary, picture string }
+
+// loop animates the images, picking up new ones as they are published, until
+// the client hangs up or has had maxLoopTime.
+func (s *Server) loop(w http.ResponseWriter, r *http.Request, snap *snapshot, draw func(image.Image) drawing) {
+	ctx, cancel := context.WithTimeout(r.Context(), maxLoopTime)
+	defer cancel()
+	defer context.AfterFunc(s.loopsEnded, cancel)()
+
 	out := http.NewResponseController(w)
+	drawn := map[string]drawing{} // by file: drawing takes far longer than sending
 	fmt.Fprint(w, "\x1b[2J")
 	for {
+		maps.DeleteFunc(drawn, func(file string, _ drawing) bool {
+			return !slices.ContainsFunc(snap.frames, func(f bom.Frame) bool { return f.File == file })
+		})
 		for i, f := range snap.frames {
 			delay := frameDelay
 			if i == len(snap.frames)-1 {
 				delay = lastDelay
 			}
-			if radar, err := s.decode(ctx, f.File); err == nil {
+			d, ok := drawn[f.File]
+			if !ok {
+				if radar, err := s.decode(ctx, f.File); err == nil {
+					d, ok = draw(radar), true
+					drawn[f.File] = d
+				}
+			}
+			if ok {
 				// Redraw in place, clearing what is left of longer lines.
-				text := strings.ReplaceAll(screen(i, radar), "\n", "\x1b[K\n")
+				text := strings.ReplaceAll(snap.header(i, d.summary)+"\n"+d.picture+snap.footer(), "\n", "\x1b[K\n")
 				out.SetWriteDeadline(time.Now().Add(30 * time.Second)) // in place of the server's
 				if _, err := fmt.Fprint(w, "\x1b[H", text, "\x1b[J"); err != nil || out.Flush() != nil {
 					return
@@ -112,8 +133,16 @@ func (s *Server) loop(w http.ResponseWriter, r *http.Request, snap *snapshot, sc
 	}
 }
 
-// header is the title, the time of image i and what it shows.
-func (s *snapshot) header(i int, radar image.Image) string {
+// summary says how much rain an image shows, or nothing if there is no image.
+func (s *snapshot) summary(radar image.Image) string {
+	if radar == nil {
+		return ""
+	}
+	return render.Summary(radar, render.Style{}.Palette(s.Kind))
+}
+
+// header is the title, the time of image i and a summary of it.
+func (s *snapshot) header(i int, summary string) string {
 	out := "\x1b[1m" + s.Title() + "\x1b[0m\n"
 	if i < 0 {
 		return out + "\x1b[33mNo images from this radar at the moment. It may be down: see\n" + officialPage(s.Product) + "\x1b[0m\n"
@@ -124,7 +153,7 @@ func (s *snapshot) header(i int, radar image.Image) string {
 		out += fmt.Sprintf("  image %d of %d", i+1, len(s.frames))
 	}
 	out += "\n"
-	if summary := render.Summary(radar, render.Style{}.Palette(s.Kind)); summary != "" {
+	if summary != "" {
 		out += summary + "\n"
 	}
 	if bom.Stale(s.frames, time.Now()) {
@@ -227,7 +256,7 @@ func (s *Server) help(w http.ResponseWriter, r *http.Request) {
   curl %[1]s/sydney                another radar, by name
   curl %[1]s/sydney/256            another view of it
   curl %[1]s/IDR713                the same, by the Bureau's product ID
-  curl -N '%[1]s/?loop'            animated; Ctrl-C to stop
+  curl -N '%[1]s/?loop'            animated, for up to an hour; Ctrl-C to stop
   curl '%[1]s/?w=120'              wider map, in characters
   curl '%[1]s/?palette=viridis&dark'  other colours, on a dark map
   curl '%[1]s/?format=kitty'       a real picture (kitty, Ghostty, WezTerm)
