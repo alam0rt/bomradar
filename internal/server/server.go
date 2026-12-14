@@ -359,11 +359,13 @@ type radarJSON struct {
 	Frames   []frameJSON       `json:"frames"`
 	Layers   map[string]string `json:"layers"`
 	Legend   string            `json:"legend"`
-	Views    []viewJSON        `json:"views"`
-	Nearby   []nearbyJSON      `json:"nearby"`
-	Obs      []bom.Observation `json:"observations"`
-	ObsError string            `json:"observations_error,omitempty"`
-	Official string            `json:"official_page"`
+	// Colours are those of each level in its images, lowest first, by palette.
+	Colours  map[string][][3]uint8 `json:"colours"`
+	Views    []viewJSON            `json:"views"`
+	Nearby   []nearbyJSON          `json:"nearby"`
+	Obs      []bom.Observation     `json:"observations"`
+	ObsError string                `json:"observations_error,omitempty"`
+	Official string                `json:"official_page"`
 }
 
 type frameJSON struct {
@@ -408,6 +410,7 @@ func (s *Server) writeRadar(w http.ResponseWriter, r *http.Request, p bom.Produc
 		Frames:   []frameJSON{},
 		Layers:   map[string]string{},
 		Legend:   "/bom/" + p.Kind.LegendFile(),
+		Colours:  map[string][][3]uint8{},
 		Nearby:   []nearbyJSON{},
 		Obs:      []bom.Observation{},
 		Official: officialPage(p),
@@ -417,6 +420,11 @@ func (s *Server) writeRadar(w http.ResponseWriter, r *http.Request, p bom.Produc
 	}
 	for _, l := range bom.LayerNames {
 		out.Layers[l] = "/bom/" + p.LayerFile(l)
+	}
+	for _, scheme := range render.Schemes {
+		for _, c := range (render.Style{Scheme: scheme}).Palette(p.Kind).Colours {
+			out.Colours[scheme.Slug] = append(out.Colours[scheme.Slug], [3]uint8{c.R, c.G, c.B})
+		}
 	}
 	for _, v := range bom.Views {
 		id := bom.Product{Site: p.Site, View: v}.ProductID()

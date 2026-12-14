@@ -57,6 +57,24 @@ async function listPalettes() {
   }
 }
 
+// Only the street map can be zoomed in far enough for this to matter. Wind stays
+// as squares: between opposite directions there need not be a calm. Totals are
+// there to be read, so no detail is made up for them.
+$('rain-style').value = localStorage.getItem('rain-style') || 'smooth';
+$('rain-style').onchange = () => {
+  localStorage.setItem('rain-style', $('rain-style').value);
+  setRainStyle();
+};
+
+function setRainStyle() {
+  const wind = viewSuffix === 'I', total = 'ABCD'.includes(viewSuffix);
+  $('rain-style').disabled = !street || wind;
+  $('rain-style').title = wind ? 'Doppler wind is always squares' : street ? '' : 'For the street map';
+  $('rain-style').querySelector('[value=realistic]').disabled = total;
+  if (total && $('rain-style').value === 'realistic') $('rain-style').value = 'smooth'; // for this page only
+  street?.setStyle(wind ? 'squares' : $('rain-style').value, total ? 1 : 2);
+}
+
 // The server does the colouring, so that it is the same for every client. Dark
 // only matters to the Bureau's maps and captions, not to the street map.
 function styleQuery(dark = $('dark').checked) {
@@ -97,6 +115,7 @@ const stationBox = element('div');
 const originMark = element('div', { className: 'origin', hidden: true });
 const hereMark = element('div', { className: 'here', hidden: true, title: 'Your location' });
 setOpacity();
+setRainStyle();
 
 function addLayer(name) {
   layerImages[name] = element('img', { alt: '', hidden: true });
@@ -202,6 +221,7 @@ function baseChanged() {
   $('base-bureau').setAttribute('aria-pressed', !street);
   frameBox.hidden = Boolean(street);
   setOpacity();
+  setRainStyle();
   drawLayers();
   if (!radar) return;
   setFrames();
@@ -231,8 +251,8 @@ function setFrames() {
   frames = radar.frames.slice(-Number($('length').value)).map(({ url, time }) => {
     url = styled(url, $('dark').checked && !street);
     if (old.has(url)) return old.get(url);
-    const frame = { url, time: new Date(time), img: element('img', { alt: '', src: url }) };
-    frame.img.onload = () => { if (frame === frames[current]) street?.show(frame.img); };
+    const frame = { url, time: new Date(time), colours: radar.colours[palette], img: element('img', { alt: '', src: url }) };
+    frame.img.onload = () => { if (frame === frames[current]) street?.show(frame.img, frame.colours); };
     frame.img.onerror = () => { // try again at the next refresh
       frames = frames.filter(f => f !== frame);
       frame.img.remove();
@@ -249,7 +269,7 @@ function showFrame(i) {
   current = Math.max(i, 0);
   const frame = frames[current];
   frames.forEach(f => f.img.classList.toggle('shown', f === frame));
-  street?.show(frame?.img);
+  street?.show(frame?.img, frame?.colours);
   $('frame-number').textContent = frame ? `Frame ${current + 1} of ${frames.length}` : 'No images';
   $('frame-time').textContent = frame ? localTime(frame.time) : '';
 }

@@ -44,7 +44,7 @@ nav [aria-pressed=true] { font-weight: bold; color: var(--strong); text-decorati
 .map > img, .map .frames img { position: absolute; top: 0; left: 0; width: 100%; pointer-events: none; }
 .map .marks, .map .street { position: absolute; inset: 0 0 auto; aspect-ratio: 1; overflow: hidden; }
 .map .marks { z-index: 500; pointer-events: none; } /* between Leaflet's layers and its buttons */
-.street .rain { position: absolute; inset: 0; z-index: 450; pointer-events: none; }
+.street .rain { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 450; pointer-events: none; }
 .street .leaflet-tile-pane { filter: saturate(.45) brightness(.86); } /* the lightest rain is nearly white */
 .street .outside { fill: #444; fill-opacity: .25; stroke: #444; }
 .street .rings { stroke: #444; stroke-opacity: .6; }

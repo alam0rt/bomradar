@@ -70,6 +70,18 @@ Zooming in does not make the radar any sharper: each square of rain is 500 m
 across in the 64 km view, 1 km at 128 km, 2 km at 256 km and 4 km at 512 km.
 The view stays put when you switch between them.
 
+"Rain style" is how those squares are drawn:
+
+- Squares: as measured.
+- Smooth: rounded off, in the legend's colours, and unchanged at the middle of
+  each square. Where exactly an edge runs between two squares is a guess.
+- Realistic: with ragged edges and patches. These are made up, to look like
+  rain, so do not go by them to tell whether it is raining on your street. Not
+  for rainfall totals.
+
+Doppler wind is always squares, and so is everything where the browser has no
+WebGL 2 or the squares are too small to tell.
+
 Browsers fetch the map from OpenStreetMap themselves, so OpenStreetMap can see
 which places they look at. Nothing is fetched from there until somebody chooses
 the street map. Their server is free to use but
