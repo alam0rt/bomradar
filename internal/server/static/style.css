@@ -54,6 +54,12 @@ nav [aria-pressed=true] { font-weight: bold; color: var(--strong); text-decorati
 .dark .street .rings { stroke: #ccc; }
 .dark .street .leaflet-bar a, .dark .street .leaflet-control-attribution { color: var(--text); background: var(--paper); border-color: var(--line); }
 .dark .street .leaflet-control-attribution a { color: var(--link); }
+/* The street map fills the window. Of the legend's picture only the bottom shows. */
+.wide :is(header, main, footer) { max-width: none; }
+.wide .viewer { grid-template-columns: minmax(0, 1fr) 148px 296px; }
+.wide .map { background: none; aspect-ratio: auto; height: max(480px, 100vh - 210px); }
+.wide .map .marks, .wide .map .street { inset: 0 0 45px; aspect-ratio: auto; }
+.wide .map > img { top: auto; bottom: 0; width: min(100%, 512px); }
 .map .frames img { visibility: hidden; }
 .map .frames img.shown { visibility: visible; }
 .map .origin, .map .here, .map .station { position: absolute; pointer-events: none; }
@@ -111,9 +117,11 @@ td:nth-child(4) { color: var(--rain); }
 
 @media (max-width: 960px) {
   .viewer { grid-template-columns: minmax(0, 512px) minmax(148px, 1fr); }
+  .wide .viewer { grid-template-columns: minmax(0, 1fr) 148px; }
   .panel { grid-column: 1 / -1; }
 }
 @media (max-width: 600px) {
   header, main, footer { padding-left: 8px; padding-right: 8px; }
-  .viewer { grid-template-columns: minmax(0, 1fr); }
+  .viewer, .wide .viewer { grid-template-columns: minmax(0, 1fr); }
+  .wide .map { height: max(360px, 70vh); }
 }

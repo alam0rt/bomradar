@@ -1,6 +1,6 @@
 'use strict';
 
-// Rain without the squares, for the street map.
+// Rain for the street map, with or without the radar's squares.
 //
 // What gets smoothed is the level of the rain, not its colour: halfway between
 // two of the legend's colours is often one that is not in it, or is elsewhere.
@@ -28,7 +28,7 @@ out vec4 colour;
 uniform sampler2D cells; // red is the level, green whether there is rain
 uniform vec3 colours[32];
 uniform float levels, cell, imageSize, bannerHeight, kmPerPixel;
-uniform bool realistic;
+uniform bool squares, realistic;
 
 // The usual family of cubic filters. (0, 1/2) goes through every value, and
 // (1/3, 1/3) is rounder.
@@ -94,6 +94,11 @@ float detail(vec2 km, float size, float screenPixel, uint seed) {
 void main() {
   vec2 perScreenPixel = fwidth(at);
   if (at.x < 0.0 || at.x >= imageSize || at.y < bannerHeight || at.y >= imageSize) discard;
+  if (squares) {
+    vec2 rain = texelFetch(cells, ivec2(at / cell), 0).rg * 255.0;
+    colour = vec4(colours[int(rain.x + 0.5)], 1) * step(0.5, rain.y);
+    return;
+  }
   if (!realistic) {
     vec2 rain = rainAt(at);
     float band = floor(rain.x), soft = max(fwidth(rain.x), 1e-4);
@@ -156,7 +161,7 @@ class RainPainter {
 
   // paint draws on this.canvas, to be copied from there at once. places are the
   // image pixels under a grid of points on the screen.
-  paint({ width, height, places, colours, cells, cell, kmPerPixel, realistic }) {
+  paint({ width, height, places, colours, cells, cell, kmPerPixel, style }) {
     const { gl, uniform } = this;
     if (this.canvas.width !== width || this.canvas.height !== height) Object.assign(this.canvas, { width, height });
     gl.viewport(0, 0, width, height);
@@ -169,7 +174,8 @@ class RainPainter {
     for (const [name, value] of Object.entries({ levels: colours.length, cell, imageSize, bannerHeight, kmPerPixel })) {
       gl.uniform1f(uniform(name), value);
     }
-    gl.uniform1i(uniform('realistic'), realistic);
+    gl.uniform1i(uniform('squares'), style === 'squares');
+    gl.uniform1i(uniform('realistic'), style === 'realistic');
     gl.drawElements(gl.TRIANGLES, this.corners, gl.UNSIGNED_SHORT, 0);
   }
 }
@@ -240,5 +246,5 @@ function rainCells(img, colours, cell) {
 function levelOf(rgb, colours) {
   const off = colours.map(c => Math.max(...c.map((v, i) => Math.abs(v - rgb[i]))));
   const best = Math.min(...off);
-  return best <= 8 ? off.indexOf(best) : -1;
+  return best <= 12 ? off.indexOf(best) : -1;
 }

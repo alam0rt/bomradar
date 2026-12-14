@@ -58,10 +58,18 @@ class StreetMap {
     };
     buttons.addTo(this.map);
 
+    // The page's layout can change the size of the box as well as the window's can.
+    this.resized = new ResizeObserver(() => this.map.invalidateSize());
+    this.resized.observe(box);
     this.map.on('move resize', () => this.moved());
     this.map.on('zoomanim', e => this.animateZoom(e));
     this.map.on('moveend', () => this.remember());
     this.map.on('click', e => onClick({ lat: e.latlng.lat, lon: e.latlng.lng }));
+  }
+
+  remove() {
+    this.resized.disconnect();
+    this.map.remove();
   }
 
   // setRadar is needed once radar has been fetched, before anything is drawn.
@@ -210,7 +218,7 @@ class StreetMap {
     const { width, height } = this.canvas;
     const context = this.canvas.getContext('2d');
     if (!this.img?.complete || !this.img.naturalWidth) return context.clearRect(0, 0, width, height);
-    if (this.style !== 'squares' && this.colours && this.drawSmooth(context)) return;
+    if (this.colours && this.paint(context)) return;
     if (!this.pixels) this.findPixels();
     const from = radarColours(this.img);
     const picture = context.createImageData(width, height);
@@ -221,19 +229,20 @@ class StreetMap {
     context.putImageData(picture, 0, 0);
   }
 
-  // drawSmooth reports whether it could.
-  drawSmooth(context) {
+  // paint has the graphics card do it, in any style. Without one, which it
+  // reports, the rest of draw does squares, slowly on a big screen.
+  paint(context) {
     const rain = rainPainter();
     if (!rain) return false;
     if (!this.places) this.findPlaces();
     // Small squares have nothing to round off, and lone ones would fade away.
     const pixelsAcross = this.places[2 * (rainGrid - 1)] - this.places[0];
-    if (this.cell * this.map.getSize().x / pixelsAcross < 3) return false;
+    const small = this.cell * this.map.getSize().x / pixelsAcross < 3;
     const { width, height } = this.canvas;
     rain.paint({
       width, height, places: this.places, colours: this.colours,
       cells: rainCells(this.img, this.colours, this.cell), cell: this.cell,
-      kmPerPixel: radar.range_km / (imageSize / 2), realistic: this.style === 'realistic',
+      kmPerPixel: radar.range_km / (imageSize / 2), style: small ? 'squares' : this.style,
     });
     context.clearRect(0, 0, width, height);
     context.drawImage(rain.canvas, 0, 0);

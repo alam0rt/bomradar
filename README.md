@@ -63,8 +63,9 @@ for any one address. Behind a proxy, have it send the visitor's address as
 
 ## The street map
 
-Choose "Streets" above the map. The radar images are reshaped to fit, as the
-Bureau's maps and web maps are drawn in different projections.
+Choose "Streets" above the map, which then fills the window. The radar images
+are reshaped to fit, as the Bureau's maps and web maps are drawn in different
+projections.
 
 Zooming in does not make the radar any sharper: each square of rain is 500 m
 across in the 64 km view, 1 km at 128 km, 2 km at 256 km and 4 km at 512 km.

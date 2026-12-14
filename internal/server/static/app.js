@@ -72,7 +72,7 @@ function setRainStyle() {
   $('rain-style').title = wind ? 'Doppler wind is always squares' : street ? '' : 'For the street map';
   $('rain-style').querySelector('[value=realistic]').disabled = total;
   if (total && $('rain-style').value === 'realistic') $('rain-style').value = 'smooth'; // for this page only
-  street?.setStyle(wind ? 'squares' : $('rain-style').value, total ? 1 : 2);
+  street?.setStyle(wind ? 'squares' : $('rain-style').value, wind || total ? 1 : 2);
 }
 
 // The server does the colouring, so that it is the same for every client. Dark
@@ -193,6 +193,7 @@ async function showStreets(tiles) {
   }
   if (street || localStorage.getItem('base') !== 'street') return; // clicked again meanwhile
   streetBox.hidden = false;
+  document.body.classList.add('wide'); // before the map measures its box
   street = new StreetMap(streetBox, tiles, {
     onMove: zooming => { marks.hidden = Boolean(zooming); if (!zooming) placeMarks(); },
     onClick: place => setOrigin(pixelAt(place), true),
@@ -208,10 +209,11 @@ async function showStreets(tiles) {
 }
 
 function showBureau() {
-  street?.map.remove();
+  street?.remove();
   street = null;
   streetBox.replaceChildren();
   streetBox.hidden = true;
+  document.body.classList.remove('wide');
   marks.hidden = false;
   baseChanged();
 }
@@ -340,13 +342,15 @@ const origin = { x: imageSize / 2, y: imageSize / 2 }; // in image pixels
 
 // Where the pointer is in image pixels, or null when it is over the legend.
 function pointerPosition(e) {
+  if (street) {
+    if (e.clientY > streetBox.getBoundingClientRect().bottom) return null;
+    const { lat, lng } = street.map.mouseEventToLatLng(e);
+    return pixelAt({ lat, lon: lng });
+  }
   const box = map.getBoundingClientRect();
   const scale = imageSize / box.width;
   const point = { x: (e.clientX - box.left) * scale, y: (e.clientY - box.top) * scale };
-  if (point.y > imageSize) return null;
-  if (!street) return point;
-  const { lat, lng } = street.map.mouseEventToLatLng(e);
-  return pixelAt({ lat, lon: lng });
+  return point.y > imageSize ? null : point;
 }
 
 // How far b is from a, in km east and north.
@@ -456,19 +460,15 @@ $('locate').onclick = () => findMe(goToNearest);
 
 // ---- Marks on the map ----
 
-// Where a point of the image is on the map shown, on the same scale.
-function shownAt(point) {
-  if (!street) return point;
-  const at = street.map.latLngToContainerPoint(street.latLng(point));
-  const scale = imageSize / street.map.getSize().x;
-  return { x: at.x * scale, y: at.y * scale };
-}
+// Where a point of the image is on the map shown. The street map can be any size.
+const shownAt = point => street ? street.map.latLngToContainerPoint(street.latLng(point)) : point;
+const shownSize = () => street ? street.map.getSize() : { x: imageSize, y: imageSize };
 
 // Percentages keep things in place when the map is scaled down.
 function place(e, point) {
-  const { x, y } = shownAt(point);
-  e.style.left = `${100 * x / imageSize}%`;
-  e.style.top = `${100 * y / imageSize}%`;
+  const { x, y } = shownAt(point), size = shownSize();
+  e.style.left = `${100 * x / size.x}%`;
+  e.style.top = `${100 * y / size.y}%`;
 }
 
 function placeMarks() {
