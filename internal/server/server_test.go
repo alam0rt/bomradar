@@ -9,6 +9,7 @@ import (
 	"image/color"
 	"image/png"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -23,6 +24,23 @@ import (
 // site starts a server for Melbourne, with images at the given times, whose
 // data comes from a fake Bureau. Sydney has maps but no images.
 func site(t *testing.T, times ...time.Time) *httptest.Server {
+	t.Helper()
+	srv, _ := serve(t, files(t, times...))
+	return srv
+}
+
+func serve(t *testing.T, files map[string]string) (*httptest.Server, *Server) {
+	t.Helper()
+	addr, _ := bomtest.FTP(t, files, 0)
+	home, _ := bom.ParseProduct("IDR023")
+	s := handler(t, addr, home, DefaultTiles)
+	srv := httptest.NewServer(s)
+	t.Cleanup(srv.Close)
+	return srv, s
+}
+
+// files is what the fake Bureau has.
+func files(t *testing.T, times ...time.Time) map[string]string {
 	t.Helper()
 	var buf bytes.Buffer
 	img := image.NewNRGBA(image.Rect(0, 0, 512, 512))
@@ -50,12 +68,7 @@ func site(t *testing.T, times ...time.Time) *httptest.Server {
 		fmt.Fprintf(&list, "%s\r\n", name)
 	}
 	files["/anon/gen/radar/IDR02?.T.*"] = list.String()
-
-	addr, _ := bomtest.FTP(t, files, 0)
-	home, _ := bom.ParseProduct("IDR023")
-	srv := httptest.NewServer(handler(t, addr, home, DefaultTiles))
-	t.Cleanup(srv.Close)
-	return srv
+	return files
 }
 
 func handler(t *testing.T, ftp string, home bom.Product, tiles string) *Server {
@@ -117,6 +130,7 @@ func TestRoutes(t *testing.T) {
 		{"/?palette=viridis&dark", curl, 200, viridis8},
 		{"/?palette=plasma&format=png", curl, 200, "\x89PNG"},
 		{"/api/radars", curl, 200, `"slug": "melbourne"`},
+		{"/api/radars", curl, 200, `"backup": true`},
 		{"/api/palettes", curl, 200, `"slug": "viridis"`},
 		{"/help", curl, 200, "wagga-wagga"},
 		{"/static/app.js", browser, 200, "use strict"},
@@ -225,37 +239,110 @@ func TestLoop(t *testing.T) {
 }
 
 func TestTooManyLoops(t *testing.T) {
-	srv := site(t, time.Now())
+	srv, s := serve(t, files(t, time.Now()))
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	open := func() int {
+	open := func(ctx context.Context, client string) *http.Response {
+		t.Helper()
 		req, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+"/?loop&w=20", nil)
+		req.Header.Set("X-Real-IP", client) // as from a proxy
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { resp.Body.Close() })
-		return resp.StatusCode
+		return resp
 	}
 	for i := range maxLoops {
-		if status := open(); status != 200 {
-			t.Fatalf("animation %d: got %d", i+1, status)
+		if resp := open(ctx, fmt.Sprint("client ", i/maxLoopsPerClient)); resp.StatusCode != 200 {
+			t.Fatalf("animation %d: got %s", i+1, resp.Status)
 		}
 	}
-	if status := open(); status != 503 {
-		t.Errorf("one too many: got %d, want 503", status)
+	for client, want := range map[string]string{"client 0": "You have too many", "someone else": "Too many"} {
+		resp := open(ctx, client)
+		if body, _ := io.ReadAll(resp.Body); resp.StatusCode != 503 || !strings.HasPrefix(string(body), want) {
+			t.Errorf("%s: got %s %q, want 503 %q", client, resp.Status, body, want)
+		}
 	}
+
 	cancel() // hang up, which should make room
+	var last *http.Response
 	for range 100 {
-		if resp, _ := http.Get(srv.URL + "/?loop&w=20"); resp != nil {
-			resp.Body.Close()
-			if resp.StatusCode == 200 {
-				return
-			}
+		if last = open(t.Context(), "client 0"); last.StatusCode == 200 {
+			break
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	t.Error("no room after the others hung up")
+	if last.StatusCode != 200 {
+		t.Fatal("no room after the others hung up")
+	}
+	time.AfterFunc(100*time.Millisecond, s.EndLoops)
+	if _, err := io.ReadAll(last.Body); err != nil {
+		t.Errorf("animation did not end cleanly: %v", err)
+	}
+}
+
+func TestClientAddr(t *testing.T) {
+	for _, tt := range []struct{ remote, header, want string }{
+		{"203.0.113.5:1234", "", "203.0.113.5"},
+		{"203.0.113.5:1234", "198.51.100.1", "203.0.113.5"}, // anyone can send a header
+		{"127.0.0.1:1234", "198.51.100.1", "198.51.100.1"},
+		{"[::1]:1234", "2001:db8::1", "2001:db8::1"},
+		{"172.17.0.1:1234", "198.51.100.1", "198.51.100.1"},
+		{"127.0.0.1:1234", "", "127.0.0.1"},
+	} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = tt.remote
+		r.Header.Set("X-Real-IP", tt.header)
+		if got := clientAddr(r); got != tt.want {
+			t.Errorf("%s with header %q: got %s, want %s", tt.remote, tt.header, got, tt.want)
+		}
+	}
+}
+
+// The radar is worth showing without the things around it.
+func TestOnlyRadar(t *testing.T) {
+	all := files(t, time.Now())
+	maps.DeleteFunc(all, func(name, _ string) bool { return !strings.HasPrefix(name, "/anon/gen/radar/") })
+	srv, _ := serve(t, all)
+	for path, want := range map[string]string{
+		"/":                                 "strongest moderate (level 8 of 15)",
+		"/?dark":                            "No weather observations",
+		"/?format=png&palette=viridis&dark": "\x89PNG",
+	} {
+		if resp, body := get(t, srv.URL+path, "*/*"); resp.StatusCode != 200 || !strings.Contains(body, want) {
+			t.Errorf("%s: got %s %.300q, want %q", path, resp.Status, body, want)
+		}
+	}
+}
+
+func TestPNGCache(t *testing.T) {
+	var c pngCache
+	made := 0
+	get := func(key, from string) string {
+		data, err := c.get(key, []byte(from), func() ([]byte, error) {
+			made++
+			return fmt.Append(nil, from, " made ", made), nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	for _, tt := range []struct{ key, from, want string }{
+		{"a", "x", "x made 1"}, {"a", "x", "x made 1"}, {"b", "x", "x made 2"},
+		{"a", "y", "y made 3"}, {"a", "y", "y made 3"}, // the Bureau changed it
+	} {
+		if got := get(tt.key, tt.from); got != tt.want {
+			t.Errorf("%s from %s: got %q, want %q", tt.key, tt.from, got, tt.want)
+		}
+	}
+	for i := range 2 * maxPNGs {
+		get(fmt.Sprint(i), "x")
+	}
+	if len(c.made) != maxPNGs || len(c.order) != maxPNGs {
+		t.Errorf("holds %d images in an order of %d, want %d", len(c.made), len(c.order), maxPNGs)
+	}
 }
 
 func TestBureauUnreachable(t *testing.T) {

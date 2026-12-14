@@ -3,9 +3,14 @@ package bom
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
+	"net"
+	"net/textproto"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/alam0rt/bomradar/internal/bom/bomtest"
@@ -173,6 +178,9 @@ func TestClient(t *testing.T) {
 	if f := frames["3"]; len(f) != 2 || f[0].File != "IDR023.T.202612142134.png" || len(frames["I"]) != 1 {
 		t.Errorf("wrong frames: %v", frames)
 	}
+	if none, err := c.Frames(ctx, Sites[0]); err != nil || len(none) != 0 {
+		t.Errorf("radar with no images: got %v, %v", none, err)
+	}
 
 	for range 3 {
 		if _, err := c.Image(ctx, "IDR023.T.202612142139.png"); err != nil {
@@ -204,21 +212,117 @@ func TestClient(t *testing.T) {
 	}
 }
 
-func TestCacheServesStaleOnError(t *testing.T) {
-	ctx := context.Background()
-	c := &cache{entries: map[string]*entry{}}
-	get := func(v string, err error) (string, error) {
-		return cached(ctx, c, "k", -time.Second, func() (string, error) { return v, err })
+// TestCache runs on a fake clock, which moves on when everything is waiting.
+func TestCache(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := &cache{entries: map[string]*entry{}}
+		down := errors.New("down")
+		fetches := 0
+		// get asks for a value that is good for a minute, when fetching it
+		// would take some time and then give next and fail.
+		get := func(next string, takes time.Duration, fail error) string {
+			start := time.Now()
+			v, err := cached(t.Context(), c, "k", time.Minute, func() (string, error) {
+				fetches++
+				time.Sleep(takes)
+				return next, fail
+			})
+			return fmt.Sprintf("%s %v after %v", v, err, time.Since(start))
+		}
+		check := func(what, got, want string, wantFetches int) {
+			t.Helper()
+			if got != want || fetches != wantFetches {
+				t.Errorf("%s: got %q and %d fetches, want %q and %d", what, got, fetches, want, wantFetches)
+			}
+		}
+
+		check("first", get("one", time.Second, nil), "one <nil> after 1s", 1)
+		check("cached", get("-", 0, nil), "one <nil> after 0s", 1)
+		time.Sleep(2 * time.Minute)
+		check("quick refresh", get("two", time.Second, nil), "two <nil> after 1s", 2)
+
+		time.Sleep(2 * time.Minute)
+		check("slow refresh", get("three", 20*time.Second, nil), "two <nil> after 3s", 3)
+		check("during it", get("-", 0, nil), "two <nil> after 0s", 3)
+		time.Sleep(18 * time.Second)
+		check("after it", get("-", 0, nil), "three <nil> after 0s", 3)
+
+		time.Sleep(2 * time.Minute)
+		check("slow failure", get("", 20*time.Second, down), "three <nil> after 3s", 4)
+		time.Sleep(17*time.Second + errorTTL)
+		check("failure remembered", get("-", 0, nil), "three <nil> after 0s", 4)
+		time.Sleep(time.Second)
+		check("failure forgotten", get("", 0, down), "three <nil> after 0s", 5)
+
+		time.Sleep(time.Hour)
+		check("too old to use", get("", 0, down), " down after 0s", 6)
+		time.Sleep(time.Minute)
+		check("too slow", get("four", time.Minute, nil), " "+errSlow.Error()+" after 25s", 7)
+		time.Sleep(35 * time.Second)
+		check("but not wasted", get("-", 0, nil), "four <nil> after 0s", 7)
+	})
+}
+
+func TestFTPQueue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newFTPPool("")
+		for range maxConns {
+			p.slots <- struct{}{}
+		}
+		start := time.Now()
+		if _, err := p.transfer("RETR x"); err == nil || time.Since(start) != queueTimeout {
+			t.Errorf("got %v after %v, want an error after %v", err, time.Since(start), queueTimeout)
+		}
+	})
+}
+
+// A server that has stopped answering would take as long to fail again on
+// every other open connection.
+func TestFTPTimeoutIsNotRetried(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := newFTPPool("")
+		for range 2 {
+			conn, _ := net.Pipe() // nobody reads the other end
+			p.put(&ftpConn{net: conn, text: textproto.NewConn(conn)})
+		}
+		if _, err := p.transfer("RETR x"); !isTimeout(err) {
+			t.Errorf("got %v, want a timeout", err)
+		}
+		if len(p.idle) != 1 {
+			t.Errorf("%d connections left, want 1", len(p.idle))
+		}
+	})
+}
+
+func TestFTPServerDown(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if v, err := get("old", nil); v != "old" || err != nil {
-		t.Fatal(v, err)
+	defer ln.Close()
+	var calls atomic.Int32
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			calls.Add(1)
+			c.Close()
+		}
+	}()
+	p := newFTPPool(ln.Addr().String())
+	for range 3 {
+		if _, err := p.transfer("RETR x"); err == nil {
+			t.Error("no error")
+		}
 	}
-	if v, err := get("", errors.New("down")); v != "old" || err != nil {
-		t.Errorf("got %q, %v, want the old value", v, err)
+	if n := calls.Load(); n != 1 {
+		t.Errorf("called a server that is down %d times, want once", n)
 	}
-	c.entries["k"].expires = time.Time{}
-	c.entries["k"].fresh = time.Now().Add(-time.Hour)
-	if _, err := get("", errors.New("down")); err == nil {
-		t.Error("an hour old value should not be served")
+	p.downUntil = time.Now()
+	p.transfer("RETR x")
+	if n := calls.Load(); n != 2 {
+		t.Errorf("%d calls, want another after a while", n)
 	}
 }

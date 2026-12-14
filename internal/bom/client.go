@@ -67,7 +67,7 @@ var (
 func (c *Client) Frames(ctx context.Context, s Site) (map[string][]Frame, error) {
 	return cached(ctx, c.cache, "list "+s.ID, listTTL, func() (map[string][]Frame, error) {
 		data, err := c.ftp.transfer("NLST " + radarDir + "IDR" + s.ID + "?.T.*")
-		if err != nil && !isNotFound(err) {
+		if err != nil && !isReply(err, noFile, noMatches) {
 			return nil, fmt.Errorf("listing radar images: %w", err)
 		}
 		return parseListing(string(data)), nil
@@ -139,11 +139,11 @@ func (c *Client) Image(ctx context.Context, file string) ([]byte, error) {
 
 	return cached(ctx, c.cache, file, ttl, func() ([]byte, error) {
 		data, err := c.ftp.transfer("RETR " + dir + file)
-		if isNotFound(err) && strings.Contains(file, "wthrDistricts") {
+		if isReply(err, noFile) && strings.Contains(file, "wthrDistricts") {
 			// A few radars have this layer under a different spelling.
 			data, err = c.ftp.transfer("RETR " + dir + strings.Replace(file, "wthrDistricts", "wthrdistricts", 1))
 		}
-		if isNotFound(err) {
+		if isReply(err, noFile) {
 			return nil, ErrNotFound
 		}
 		if err != nil {
@@ -169,6 +169,9 @@ func (c *Client) Observations(ctx context.Context, p Product) ([]Observation, er
 		out  []Observation
 		errs []error
 	)
+	// For all the files together, which are fetched in turn.
+	ctx, cancel := context.WithTimeoutCause(ctx, waitLimit, errSlow)
+	defer cancel()
 	for _, file := range p.obsFilesFor() {
 		all, err := cached(ctx, c.cache, file, obsTTL, func() ([]Observation, error) {
 			data, err := c.ftp.transfer("RETR " + obsDir + file)

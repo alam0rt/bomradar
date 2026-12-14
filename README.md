@@ -57,6 +57,10 @@ Your location, for "Find my radar" and "Zoom to my location", is kept in your
 browser and not sent to this server. Browsers only offer it on https sites and
 localhost.
 
+Animations in the terminal stop after an hour. Ten can run at once, and three
+for any one address. Behind a proxy, have it send the visitor's address as
+`X-Real-IP`, or everybody counts as one.
+
 ## The street map
 
 Choose "Streets" above the map. The radar images are reshaped to fit, as the

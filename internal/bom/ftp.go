@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/textproto"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +17,11 @@ const (
 	idleTimeout = 60 * time.Second // keep a connection this long for reuse
 	dialTimeout = 10 * time.Second
 	xferTimeout = 30 * time.Second
+	// queueTimeout is how long to wait for one of the connections. It also
+	// limits how many transfers can be waiting while the server is slow.
+	queueTimeout = 20 * time.Second
+	// downTime is how long to leave the server alone after failing to connect.
+	downTime    = 10 * time.Second
 	maxFileSize = 16 << 20
 )
 
@@ -26,8 +32,10 @@ type ftpPool struct {
 	addr  string
 	slots chan struct{}
 
-	mu   sync.Mutex
-	idle []*ftpConn
+	mu        sync.Mutex
+	idle      []*ftpConn
+	downUntil time.Time
+	downErr   error
 }
 
 type ftpConn struct {
@@ -42,8 +50,12 @@ func newFTPPool(addr string) *ftpPool {
 
 // transfer runs one RETR or NLST command and returns the data it sends.
 func (p *ftpPool) transfer(command string) ([]byte, error) {
-	p.slots <- struct{}{}
-	defer func() { <-p.slots }()
+	select {
+	case p.slots <- struct{}{}:
+		defer func() { <-p.slots }()
+	case <-time.After(queueTimeout):
+		return nil, errors.New("too many other files are waiting for its server")
+	}
 
 	for {
 		conn, reused, err := p.take()
@@ -51,12 +63,12 @@ func (p *ftpPool) transfer(command string) ([]byte, error) {
 			return nil, err
 		}
 		data, err := conn.transfer(command)
-		if err == nil || isNotFound(err) {
+		if err == nil || isReply(err, noFile, noMatches) {
 			p.put(conn)
 			return data, err
 		}
 		conn.close()
-		if !reused {
+		if !reused || isTimeout(err) {
 			return nil, err
 		}
 		// The server may have dropped an idle connection: try another.
@@ -69,12 +81,22 @@ func (p *ftpPool) take() (conn *ftpConn, reused bool, err error) {
 	if n := len(p.idle); n > 0 {
 		conn = p.idle[n-1]
 		p.idle = p.idle[:n-1]
+	} else if time.Now().Before(p.downUntil) {
+		err = p.downErr
 	}
 	p.mu.Unlock()
-	if conn != nil {
-		return conn, true, nil
+	if conn != nil || err != nil {
+		return conn, true, err
 	}
+
 	conn, err = dialFTP(p.addr)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err == nil {
+		p.downUntil = time.Time{}
+	} else if !isReply(err) { // a server that replies is busy, not down
+		p.downUntil, p.downErr = time.Now().Add(downTime), err
+	}
 	return conn, false, err
 }
 
@@ -185,7 +207,21 @@ func (c *ftpConn) transfer(command string) ([]byte, error) {
 	return body, nil
 }
 
-func isNotFound(err error) bool {
+// FTP reply codes for a file that does not exist, and from some servers for a
+// listing that matches none. The Bureau's sends an empty listing instead.
+const (
+	noFile    = 550
+	noMatches = 450
+)
+
+// isReply reports whether err is a refusal from the server, with one of the
+// given codes if there are any.
+func isReply(err error, codes ...int) bool {
 	var e *textproto.Error
-	return errors.As(err, &e) && e.Code == 550
+	return errors.As(err, &e) && (len(codes) == 0 || slices.Contains(codes, e.Code))
+}
+
+func isTimeout(err error) bool {
+	var e net.Error
+	return errors.As(err, &e) && e.Timeout()
 }

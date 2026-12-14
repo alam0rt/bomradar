@@ -61,7 +61,11 @@ func serveFTP(c net.Conn, files map[string]string, dropAfter int, transfers *ato
 				reply("226 Done")
 			} else {
 				d.Close()
-				reply("550 No such file")
+				if cmd == "NLST" {
+					reply("450 No files found")
+				} else {
+					reply("550 No such file")
+				}
 			}
 			if done++; done == dropAfter {
 				return

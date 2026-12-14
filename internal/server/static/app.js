@@ -428,7 +428,7 @@ function findMe(then) {
 }
 
 function goToNearest(me) {
-  const nearest = sites.reduce((a, b) => kmBetween(me, b) < kmBetween(me, a) ? b : a);
+  const nearest = sites.filter(s => !s.backup).reduce((a, b) => kmBetween(me, b) < kmBetween(me, a) ? b : a);
   const id = `IDR${nearest.id}${viewSuffix}`;
   if (id !== productID) location.href = '/' + id;
 }
