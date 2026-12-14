@@ -217,22 +217,22 @@ func TestCache(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := &cache{entries: map[string]*entry{}}
 		down := errors.New("down")
-		fetches := 0
+		var fetches atomic.Int32
 		// get asks for a value that is good for a minute, when fetching it
 		// would take some time and then give next and fail.
 		get := func(next string, takes time.Duration, fail error) string {
 			start := time.Now()
 			v, err := cached(t.Context(), c, "k", time.Minute, func() (string, error) {
-				fetches++
+				fetches.Add(1)
 				time.Sleep(takes)
 				return next, fail
 			})
 			return fmt.Sprintf("%s %v after %v", v, err, time.Since(start))
 		}
-		check := func(what, got, want string, wantFetches int) {
+		check := func(what, got, want string, wantFetches int32) {
 			t.Helper()
-			if got != want || fetches != wantFetches {
-				t.Errorf("%s: got %q and %d fetches, want %q and %d", what, got, fetches, want, wantFetches)
+			if n := fetches.Load(); got != want || n != wantFetches {
+				t.Errorf("%s: got %q and %d fetches, want %q and %d", what, got, n, want, wantFetches)
 			}
 		}
 
