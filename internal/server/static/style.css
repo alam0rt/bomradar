@@ -25,6 +25,7 @@ footer { padding-top: 12px; padding-bottom: 16px; background: var(--foot); color
 h1 { margin: 0 0 6px; font-size: 18px; color: var(--strong); }
 .links { margin: 0 0 12px; }
 .links a { margin-right: 16px; }
+.links button { padding: 0; }
 .notice { margin: 0 0 14px; padding: 12px; background: var(--tint); border: 1px solid var(--warn); border-left-width: 8px; }
 
 nav { border: 1px solid var(--line); border-bottom-width: 2px; background: var(--tint); }
@@ -35,7 +36,7 @@ nav span { flex: 1; display: flex; flex-wrap: wrap; }
 nav span > * { flex: 1 0 110px; padding: 4px; text-align: center; }
 nav [aria-current] { font-weight: bold; color: var(--strong); text-decoration: none; }
 nav .none { color: var(--none); }
-nav button { border: 0; background: none; color: var(--link); text-decoration: underline; cursor: pointer; }
+nav button, .links button { border: 0; background: none; color: var(--link); text-decoration: underline; cursor: pointer; }
 nav [aria-pressed=true] { font-weight: bold; color: var(--strong); text-decoration: none; }
 
 .viewer { display: grid; grid-template-columns: minmax(0, 512px) 148px minmax(250px, 1fr); gap: 4px; padding: 2px;

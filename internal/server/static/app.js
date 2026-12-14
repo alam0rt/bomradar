@@ -17,9 +17,9 @@ let radar; // the last reply from /api
 
 // ---- Appearance ----
 
-$('dark').checked = localStorage.getItem('dark') === '1';
+$('dark').checked = settings.get('dark') === '1';
 $('dark').onchange = () => {
-  localStorage.setItem('dark', $('dark').checked ? '1' : '0');
+  settings.set('dark', $('dark').checked ? '1' : '0');
   document.documentElement.classList.toggle('dark', $('dark').checked);
   recolour();
 };
@@ -27,19 +27,19 @@ $('dark').onchange = () => {
 // The street map has its own opacity: solid rain would hide the streets.
 const opacityKey = () => street ? 'street-opacity' : 'opacity';
 $('opacity').oninput = () => {
-  localStorage.setItem(opacityKey(), $('opacity').value);
+  settings.set(opacityKey(), $('opacity').value);
   setOpacity();
 };
 
 function setOpacity() {
-  $('opacity').value = localStorage.getItem(opacityKey()) || (street ? '60' : '100');
+  $('opacity').value = settings.get(opacityKey());
   (street ? street.canvas : frameBox).style.opacity = $('opacity').value / 100;
 }
 
-let palette = localStorage.getItem('palette') || 'bureau';
+let palette = settings.get('palette');
 $('palette').onchange = () => {
   palette = $('palette').value;
-  localStorage.setItem('palette', palette);
+  settings.set('palette', palette);
   recolour();
 };
 
@@ -60,9 +60,9 @@ async function listPalettes() {
 // Only the street map can be zoomed in far enough for this to matter. Wind stays
 // as squares: between opposite directions there need not be a calm. Totals are
 // there to be read, so no detail is made up for them.
-$('rain-style').value = localStorage.getItem('rain-style') || 'smooth';
+$('rain-style').value = settings.get('rain-style');
 $('rain-style').onchange = () => {
-  localStorage.setItem('rain-style', $('rain-style').value);
+  settings.set('rain-style', $('rain-style').value);
   setRainStyle();
 };
 
@@ -130,7 +130,7 @@ marks.append(stationBox, hereMark, originMark);
 map.append(streetBox, marks);
 
 const defaults = Object.fromEntries(features.map(([name, , on]) => [name, on]));
-const shown = { ...defaults, ...JSON.parse(localStorage.getItem('features') || '{}') };
+const shown = { ...defaults, ...JSON.parse(settings.get('features')) };
 
 for (const [name, label] of features) {
   const box = element('input', { type: 'checkbox', id: 'f-' + name });
@@ -140,7 +140,7 @@ for (const [name, label] of features) {
 
 function setFeatures(changes) {
   Object.assign(shown, changes);
-  localStorage.setItem('features', JSON.stringify(shown));
+  settings.set('features', JSON.stringify(shown));
   drawLayers();
 }
 const setAll = on => setFeatures(Object.fromEntries(features.map(([name]) => [name, on])));
@@ -177,9 +177,9 @@ async function offerStreets() {
   const { tiles } = await (await fetch('/api/map')).json();
   if (!tiles) return;
   $('bases').hidden = false;
-  $('base-bureau').onclick = () => { localStorage.setItem('base', 'bureau'); showBureau(); };
-  $('base-street').onclick = () => { localStorage.setItem('base', 'street'); showStreets(tiles); };
-  if (localStorage.getItem('base') === 'street') await showStreets(tiles);
+  $('base-bureau').onclick = () => { settings.set('base', 'bureau'); showBureau(); };
+  $('base-street').onclick = () => { settings.set('base', 'street'); showStreets(tiles); };
+  if (settings.get('base') === 'street') await showStreets(tiles);
 }
 
 let leaflet; // a promise, once asked for
@@ -191,7 +191,7 @@ async function showStreets(tiles) {
     leaflet = null;
     return notice(`Could not open the street map: ${e.message}`);
   }
-  if (street || localStorage.getItem('base') !== 'street') return; // clicked again meanwhile
+  if (street || settings.get('base') !== 'street') return; // clicked again meanwhile
   streetBox.hidden = false;
   document.body.classList.add('wide'); // before the map measures its box
   street = new StreetMap(streetBox, tiles, {
@@ -240,9 +240,9 @@ let direction = 1;
 let delay = 300;
 let timer;
 
-$('length').value = localStorage.getItem('length') || '7';
+$('length').value = settings.get('length');
 $('length').onchange = () => {
-  localStorage.setItem('length', $('length').value);
+  settings.set('length', $('length').value);
   setFrames();
 };
 
@@ -527,6 +527,46 @@ function drawObservations() {
     : rows.length ? 'Rain is since 9 am. Point at a station to find it on the map.'
     : 'No observations available.';
 }
+
+// ---- Sharing ----
+
+// The address has none of this until somebody asks for a link: where they have
+// zoomed to may well be their home. settings.js reads it. The server knows
+// palette and dark, so those work for curl as well.
+function shareLink() {
+  const query = [`map=${street ? 'street' : 'bureau'}`];
+  const add = (name, setting) => {
+    if (settings.get(setting) !== settings.usual[setting]) query.push(`${name}=${encodeURIComponent(settings.get(setting))}`);
+  };
+  const at = street && JSON.parse(sessionStorage.getItem('street-view') || 'null'); // null for the whole radar
+  if (at) query.push(`at=${at.lat.toFixed(4)},${at.lon.toFixed(4)},${Number(at.zoom.toFixed(2))}`);
+  add('palette', 'palette');
+  if (settings.get('dark') === '1') query.push('dark');
+  add('rain', 'rain-style');
+  add('opacity', opacityKey());
+  if (settings.get('length') === '0') query.push('frames=all');
+  for (const [name, on] of [['show', true], ['hide', false]]) {
+    const changed = features.map(([f]) => f).filter(f => shown[f] === on && defaults[f] !== on);
+    if (changed.length) query.push(`${name}=${changed}`);
+  }
+  return `${location.origin}/${productID}?${query.join('&')}`;
+}
+
+$('share').onclick = async () => {
+  const url = shareLink();
+  // Phones have a menu for this. Elsewhere, pasting is quicker.
+  if (navigator.share && matchMedia('(pointer: coarse)').matches) {
+    return navigator.share({ title: document.title, url }).catch(() => {}); // closed without choosing
+  }
+  try {
+    await navigator.clipboard.writeText(url);
+  } catch { // only https sites and localhost may
+    prompt('Copy this link:', url);
+    return;
+  }
+  $('share').textContent = 'Link copied';
+  setTimeout(() => { $('share').textContent = 'Share this view'; }, 2000);
+};
 
 // ---- Everything else ----
 

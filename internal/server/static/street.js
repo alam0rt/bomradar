@@ -125,7 +125,7 @@ class StreetMap {
     sessionStorage.setItem('street-view', JSON.stringify({ lat, lon, zoom }));
   }
 
-  // The view is kept for this tab only, and not in the address, which people share.
+  // The view is kept for this tab only, and not in the address. shareLink reads it.
   remember() {
     const { lat, lng } = this.map.getCenter(), zoom = this.map.getZoom();
     if (this.whole && zoom === this.whole.zoom && this.map.getCenter().distanceTo(this.whole.centre) < 1000) {

@@ -9,6 +9,7 @@ to a browser or to `curl`, with a few extras:
 - adjustable rain opacity
 - "Find my radar", which goes to the nearest radar and marks where you are
 - weather observations on the map and in a table
+- "Share this view", for a link to the same map, place and settings
 
 Unofficial, and not connected with the Bureau.
 
@@ -56,6 +57,11 @@ Bureau's colours, because the two ends of its scale are opposite directions.
 Your location, for "Find my radar" and "Zoom to my location", is kept in your
 browser and not sent to this server. Browsers only offer it on https sites and
 localhost.
+
+"Share this view" makes a link with the radar, the map and where it is zoomed to,
+and everything under Appearance and Map features. It always opens on the latest
+images. Whoever opens it keeps their own settings: the link's apply to that tab
+only. The link has the place you have zoomed to, but not "My location".
 
 Animations in the terminal stop after an hour. Ten can run at once, and three
 for any one address. Behind a proxy, have it send the visitor's address as
