@@ -307,7 +307,7 @@ function pickLayer() {
         unavailable = true;
         pickLayer();
         baseChanged();
-        notice('The Bureau\\'s map of all of Australia is not available at the moment, so this is the radar.');
+        notice('The Bureau\'s map of all of Australia is not available at the moment, so this is the radar.');
       },
     });
   }
