@@ -7,7 +7,7 @@
 const settings = {
   usual: {
     base: 'bureau', palette: 'bureau', dark: '0', 'rain-style': 'smooth',
-    opacity: '100', 'street-opacity': '60', length: '7', features: '{}',
+    opacity: '100', 'street-opacity': '60', length: '7', features: '{}', layer: '',
   },
   shared: JSON.parse(sessionStorage.getItem('shared') || 'null'),
 
@@ -32,6 +32,7 @@ const settings = {
     if (['squares', 'smooth', 'realistic'].includes(query.get('rain'))) chosen['rain-style'] = query.get('rain');
     if (query.has('opacity')) chosen[street ? 'street-opacity' : 'opacity'] = query.get('opacity');
     if (query.get('frames') === 'all') chosen.length = '0';
+    if (street && query.has('layer')) chosen.layer = query.get('layer');
     const features = name => (query.get(name) || '').split(',').filter(Boolean);
     chosen.features = JSON.stringify(Object.fromEntries(
       [...features('show').map(f => [f, true]), ...features('hide').map(f => [f, false])]));

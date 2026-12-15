@@ -73,7 +73,7 @@ func files(t *testing.T, times ...time.Time) map[string]string {
 
 func handler(t *testing.T, ftp string, home bom.Product, tiles string) *Server {
 	t.Helper()
-	s, err := New(bom.NewClient(ftp), home, tiles)
+	s, err := New(bom.NewClient(ftp), home, tiles, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,53 @@ func TestTiles(t *testing.T) {
 		"tile.example/{z}/{x}/{y}.png", "javascript:{z}{x}{y}", "https://tile.example/{z}/{x}.png",
 		"https://{s}.tile.example/{z}/{x}/{y}.png", "https://a;script-src/{z}/{x}/{y}.png",
 	} {
-		if _, err := New(bom.NewClient("127.0.0.1:1"), home, bad); err == nil {
+		if _, err := New(bom.NewClient("127.0.0.1:1"), home, bad, ""); err == nil {
+			t.Errorf("%q: no error", bad)
+		}
+	}
+}
+
+// TestLayers checks that browsers are told of the national layers, and allowed
+// to fetch them, only when they have been turned on.
+func TestLayers(t *testing.T) {
+	home, _ := bom.ParseProduct("IDR023")
+	ask := func(wmts string) (layersJSON, string) {
+		s, err := New(bom.NewClient("127.0.0.1:1"), home, DefaultTiles, wmts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv := httptest.NewServer(s)
+		defer srv.Close()
+		resp, body := get(t, srv.URL+"/api/layers", "*/*")
+		var reply layersJSON
+		if err := json.Unmarshal([]byte(body), &reply); err != nil || strings.Contains(body, "null") {
+			t.Errorf("%q: page is told %.300q, %v", wmts, body, err)
+		}
+		return reply, resp.Header.Get("Content-Security-Policy")
+	}
+
+	const policy = "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org"
+	if reply, got := ask(""); len(reply.Layers) != 0 || got != policy {
+		t.Errorf("off: %d layers and policy %q", len(reply.Layers), got)
+	}
+	reply, got := ask("http://weather.lan:81/v1/")
+	if got != policy+" http://weather.lan:81" {
+		t.Errorf("policy %q", got)
+	}
+	if len(reply.Layers) != 14 {
+		t.Errorf("%d layers, want 14", len(reply.Layers))
+	}
+	for _, l := range reply.Layers {
+		if len(reply.Grids[l.Grid]) != 9 || len(l.Times) == 0 || !strings.HasPrefix(l.URL, "http://weather.lan:81/v1/mapping/timeseries/wmts?") {
+			t.Errorf("%s: %d levels, %d times, address %s", l.ID, len(reply.Grids[l.Grid]), len(l.Times), l.URL)
+		}
+	}
+
+	for _, bad := range [][2]string{
+		{"", bom.DefaultWMTS}, // nothing to put the layers on
+		{DefaultTiles, "api.bom.gov.au/apikey/v1"}, {DefaultTiles, "https://a;script-src"}, {DefaultTiles, "javascript:x"},
+	} {
+		if _, err := New(bom.NewClient("127.0.0.1:1"), home, bad[0], bad[1]); err == nil {
 			t.Errorf("%q: no error", bad)
 		}
 	}

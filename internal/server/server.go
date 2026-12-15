@@ -35,6 +35,7 @@ type Server struct {
 	mux  *http.ServeMux
 
 	tiles  string // address of the street map's tiles, or ""
+	wmts   string // address of the Bureau's map tiles, or ""
 	policy string // Content-Security-Policy
 
 	loops      loopLimit
@@ -51,11 +52,13 @@ type Server struct {
 const DefaultTiles = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
 
 // New returns a handler that shows home at the root URL. The street map uses
-// tiles, an address like DefaultTiles, or is not offered if that is empty.
-func New(client *bom.Client, home bom.Product, tiles string) (*Server, error) {
+// tiles, an address like DefaultTiles, or is not offered if that is empty. The
+// national layers go on it, and use wmts, an address like bom.DefaultWMTS, in
+// the same way.
+func New(client *bom.Client, home bom.Product, tiles, wmts string) (*Server, error) {
 	s := &Server{
 		bom: client, home: home, mux: http.NewServeMux(),
-		tiles: tiles, policy: "default-src 'self'",
+		tiles: tiles, wmts: wmts, policy: "default-src 'self'",
 	}
 	s.loopsEnded, s.EndLoops = context.WithCancel(context.Background())
 	if tiles != "" {
@@ -65,6 +68,16 @@ func New(client *bom.Client, home bom.Product, tiles string) (*Server, error) {
 		}
 		// Leaflet swaps tiles it no longer needs for an empty data: image.
 		s.policy += "; img-src 'self' data: " + origin
+	}
+	if wmts != "" {
+		if tiles == "" {
+			return nil, errors.New("the national layers need the street map")
+		}
+		origin, err := originOf(wmts)
+		if err != nil {
+			return nil, err
+		}
+		s.policy += " " + origin
 	}
 	static, err := fs.Sub(staticFiles, "static")
 	if err != nil {
@@ -78,6 +91,7 @@ func New(client *bom.Client, home bom.Product, tiles string) (*Server, error) {
 		files.ServeHTTP(w, r)
 	})
 	s.mux.HandleFunc("GET /bom/{file}", s.image)
+	s.mux.HandleFunc("GET /api/layers", s.apiLayers)
 	s.mux.HandleFunc("GET /api/map", s.apiMap)
 	s.mux.HandleFunc("GET /api/palettes", s.apiPalettes)
 	s.mux.HandleFunc("GET /api/radars", s.apiRadars)
@@ -90,19 +104,25 @@ func New(client *bom.Client, home bom.Product, tiles string) (*Server, error) {
 	return s, nil
 }
 
-// tileOrigin returns the scheme and host of a tile address.
+// tileOrigin returns the scheme and host of a street map's tile address.
 func tileOrigin(tiles string) (string, error) {
-	u, err := url.Parse(tiles)
-	if err != nil {
-		return "", err
-	}
-	if u.Scheme != "https" && u.Scheme != "http" || u.Host == "" || strings.ContainsAny(u.Host, "{}; ,'\"") {
-		return "", fmt.Errorf("tile address %q should start with https:// and a plain host name", tiles)
-	}
 	for _, part := range []string{"{z}", "{x}", "{y}"} {
 		if !strings.Contains(tiles, part) {
 			return "", fmt.Errorf("tile address %q has no %s", tiles, part)
 		}
+	}
+	return originOf(tiles)
+}
+
+// originOf returns the scheme and host of an address that browsers are to get
+// tiles from.
+func originOf(address string) (string, error) {
+	u, err := url.Parse(address)
+	if err != nil {
+		return "", err
+	}
+	if u.Scheme != "https" && u.Scheme != "http" || u.Host == "" || strings.ContainsAny(u.Host, "{}; ,'\"") {
+		return "", fmt.Errorf("tile address %q should start with https:// and a plain host name", address)
 	}
 	return u.Scheme + "://" + u.Host, nil
 }
@@ -447,6 +467,47 @@ func (s *Server) writeRadar(w http.ResponseWriter, r *http.Request, p bom.Produc
 // apiMap tells the page where to get its street map.
 func (s *Server) apiMap(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]string{"tiles": s.tiles})
+}
+
+type layersJSON struct {
+	// Grids are the tiles' positions at each zoom level, from 0, by name.
+	Grids  map[bom.TileMatrixSetID][]bom.TileMatrix `json:"grids"`
+	Layers []layerJSON                              `json:"layers"`
+}
+
+type layerJSON struct {
+	ID       bom.LayerID         `json:"id"`
+	Name     string              `json:"name"`
+	Category string              `json:"category"`
+	Unit     string              `json:"unit"`
+	Grid     bom.TileMatrixSetID `json:"grid"`
+	Forecast bool                `json:"forecast"`
+	// URL is that of one tile. For the others, change TILEMATRIX (the zoom
+	// level), TILEROW, TILECOL and time.
+	URL   string           `json:"url"`
+	Times []time.Time      `json:"times"` // oldest first
+	Key   []bom.ColourBand `json:"key"`   // lowest first; none for directions
+}
+
+// apiLayers tells the page where to get the national layers. The tiles do not
+// come through here: the Bureau turns programs away, and does not mind
+// browsers.
+func (s *Server) apiLayers(w http.ResponseWriter, r *http.Request) {
+	out := layersJSON{map[bom.TileMatrixSetID][]bom.TileMatrix{}, []layerJSON{}}
+	if s.wmts != "" {
+		for _, l := range bom.WMTSLayers() {
+			out.Grids[l.TileMatrixSet] = bom.TileMatrices(l.TileMatrixSet)
+			times := l.Times(time.Now())
+			out.Layers = append(out.Layers, layerJSON{
+				ID: l.ID, Name: l.Name, Category: l.Category, Unit: l.Unit, Grid: l.TileMatrixSet,
+				Forecast: l.TimeMode == bom.TimeModeForecast, Times: times, Key: append([]bom.ColourBand{}, l.Key...),
+				URL: bom.BuildWMTSURL(s.wmts, bom.WMTSTileRequest{
+					Layer: l.ID, TileMatrixSet: l.TileMatrixSet, Time: times[0],
+				}).String(),
+			})
+		}
+	}
+	writeJSON(w, out)
 }
 
 func (s *Server) apiRadars(w http.ResponseWriter, r *http.Request) {

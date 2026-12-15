@@ -33,7 +33,7 @@ $('opacity').oninput = () => {
 
 function setOpacity() {
   $('opacity').value = settings.get(opacityKey());
-  (street ? street.canvas : frameBox).style.opacity = $('opacity').value / 100;
+  (national?.pane ?? street?.canvas ?? frameBox).style.opacity = $('opacity').value / 100;
 }
 
 let palette = settings.get('palette');
@@ -51,10 +51,14 @@ async function listPalettes() {
     recolour();
   }
   $('palette').value = palette;
-  if (viewSuffix === 'I') {
-    $('palette').disabled = true;
-    $('palette').title = 'Doppler wind is always in the Bureau\'s colours';
-  }
+  setPaletteChoice();
+}
+
+function setPaletteChoice() {
+  const fixed = layer ? 'The Bureau colours its national layers itself'
+    : viewSuffix === 'I' ? 'Doppler wind is always in the Bureau\'s colours' : '';
+  $('palette').disabled = Boolean(fixed);
+  $('palette').title = fixed;
 }
 
 // Only the street map can be zoomed in far enough for this to matter. Wind stays
@@ -68,8 +72,9 @@ $('rain-style').onchange = () => {
 
 function setRainStyle() {
   const wind = viewSuffix === 'I', total = 'ABCD'.includes(viewSuffix);
-  $('rain-style').disabled = !street || wind;
-  $('rain-style').title = wind ? 'Doppler wind is always squares' : street ? '' : 'For the street map';
+  $('rain-style').disabled = !street || wind || Boolean(layer);
+  $('rain-style').title = layer ? 'The Bureau draws its national layers itself'
+    : wind ? 'Doppler wind is always squares' : street ? '' : 'For the street map';
   $('rain-style').querySelector('[value=realistic]').disabled = total;
   if (total && $('rain-style').value === 'realistic') $('rain-style').value = 'smooth'; // for this page only
   street?.setStyle(wind ? 'squares' : $('rain-style').value, wind || total ? 1 : 2);
@@ -107,6 +112,9 @@ const features = [['observations', 'Weather observations', false], ['here', 'My 
 
 const map = $('map');
 let street; // the StreetMap, while it is shown
+let layers = [], grids = {}; // the national ones on offer, from /api/layers
+let layer = null; // the one shown, if any
+let national; // the NationalLayer that shows it
 const layerImages = {};
 const frameBox = element('div', { className: 'frames' });
 const streetBox = element('div', { className: 'street', hidden: true });
@@ -114,6 +122,7 @@ const marks = element('div', { className: 'marks' });
 const stationBox = element('div');
 const originMark = element('div', { className: 'origin', hidden: true });
 const hereMark = element('div', { className: 'here', hidden: true, title: 'Your location' });
+const key = element('div', { className: 'key', hidden: true }); // for national layers
 setOpacity();
 setRainStyle();
 
@@ -127,7 +136,7 @@ below.forEach(([name]) => addLayer(name));
 map.append(frameBox);
 above.forEach(([name]) => addLayer(name));
 marks.append(stationBox, hereMark, originMark);
-map.append(streetBox, marks);
+map.append(streetBox, marks, key);
 
 const defaults = Object.fromEntries(features.map(([name, , on]) => [name, on]));
 const shown = { ...defaults, ...JSON.parse(settings.get('features')) };
@@ -151,22 +160,25 @@ $('reset').onclick = () => setFeatures(defaults);
 function drawLayers() {
   for (const [name] of features) {
     $('f-' + name).checked = shown[name];
-    $('f-' + name).disabled = Boolean(street) && !streetFeatures.includes(name);
+    $('f-' + name).disabled = Boolean(street) && (!streetFeatures.includes(name) || layer && name === 'range');
   }
   map.classList.toggle('with-observations', shown.observations);
-  street?.showRings(shown.range);
-  if (!radar) return;
-  drawHere();
-  const urls = { ...radar.layers, legend: radar.legend };
-  for (const [name, img] of Object.entries(layerImages)) {
-    const on = name === 'legend' || !street && (name === 'background' || shown[name]);
-    img.hidden = !on;
-    // Fetch only the layers that have been asked for.
-    if (on && img.getAttribute('src') !== styled(urls[name])) {
-      img.onerror = () => { img.hidden = true; };
-      img.src = styled(urls[name]);
-    }
-  }
+  street?.showRings(shown.range && !layer);
+	if (!radar) {
+		// National view can still work even when radar fails
+		return;
+	}
+	drawHere();
+	const urls = { ...radar.layers, legend: radar.legend };
+	for (const [name, img] of Object.entries(layerImages)) {
+		const on = name === 'legend' ? !layer : !street && (name === 'background' || shown[name]);
+		img.hidden = !on;
+		// Fetch only the layers that have been asked for.
+		if (on && img.getAttribute('src') !== styled(urls[name])) {
+			img.onerror = () => { img.hidden = true; };
+			img.src = styled(urls[name]);
+		}
+	}
 }
 
 // ---- Street map ----
@@ -177,8 +189,9 @@ async function offerStreets() {
   const { tiles } = await (await fetch('/api/map')).json();
   if (!tiles) return;
   $('bases').hidden = false;
-  $('base-bureau').onclick = () => { settings.set('base', 'bureau'); showBureau(); };
+  $('base-bureau').onclick = () => { settings.set('base', 'bureau'); settings.set('layer', ''); showBureau(); };
   $('base-street').onclick = () => { settings.set('base', 'street'); showStreets(tiles); };
+  await offerLayers(tiles);
   if (settings.get('base') === 'street') await showStreets(tiles);
 }
 
@@ -204,6 +217,7 @@ async function showStreets(tiles) {
     }),
     onFail: () => { showBureau(); notice('The street map is not available at the moment, so this is the Bureau\'s.'); },
   });
+  pickLayer();
   if (radar) street.setRadar();
   baseChanged();
 }
@@ -211,6 +225,7 @@ async function showStreets(tiles) {
 function showBureau() {
   street?.remove();
   street = null;
+  pickLayer();
   streetBox.replaceChildren();
   streetBox.hidden = true;
   document.body.classList.remove('wide');
@@ -224,10 +239,101 @@ function baseChanged() {
   frameBox.hidden = Boolean(street);
   setOpacity();
   setRainStyle();
+  setPaletteChoice();
+  drawKey();
   drawLayers();
   if (!radar) return;
   setFrames();
   placeMarks();
+}
+
+// ---- National layers ----
+
+// The Bureau's weather for all of Australia, which goes on the street map in
+// place of this radar's.
+
+let unavailable = false; // the Bureau's map service could not be reached
+
+async function offerLayers(tiles) {
+  await refreshLayers();
+  if (!layers.length) return;
+  const groups = new Map();
+  for (const l of layers) {
+    if (!groups.has(l.category)) groups.set(l.category, element('optgroup', { label: l.category }));
+    groups.get(l.category).append(element('option', { value: l.id, textContent: l.name }));
+  }
+  $('layer').append(...groups.values());
+  $('national').hidden = $('national-credit').hidden = false;
+  $('layer').onchange = async () => {
+    settings.set('layer', $('layer').value);
+    unavailable = false;
+    if (!street) {
+      settings.set('base', 'street');
+      return showStreets(tiles);
+    }
+    await refreshLayers();
+    // Recheck the selection after refresh in case layers changed
+    const wantedId = settings.get('layer');
+    layer = layers.find(l => l.id === wantedId) ?? null;
+    pickLayer();
+    baseChanged();
+  };
+}
+
+async function refreshLayers() {
+  try {
+    ({ layers, grids } = await (await fetch('/api/layers')).json());
+  } catch {
+    return; // keep the times there are
+  }
+  if (layer) layer = national.layer = layers.find(l => l.id === layer.id);
+}
+
+// pickLayer shows the national layer chosen, if any, and if the street map is.
+function pickLayer() {
+  national?.remove();
+  national = null;
+  const id = street && !unavailable ? settings.get('layer') : '';
+  layer = layers.find(l => l.id === id) ?? null;
+  // Safety check: if grids missing (server restarted without -wmts), clear layer
+  if (layer && !grids?.[layer.grid]) {
+    layer = null;
+  }
+  $('layer').value = layer?.id ?? '';
+  if (layer) {
+    national = new NationalLayer(street.map, layer, grids[layer.grid], {
+      onFailed: frameFailed,
+      onUnavailable: () => {
+        unavailable = true;
+        pickLayer();
+        baseChanged();
+        notice('The Bureau\\'s map of all of Australia is not available at the moment, so this is the radar.');
+      },
+    });
+  }
+  street?.setNational(national?.bounds ?? null);
+  $('length').options[0].textContent = layer?.forecast ? 'next 7' : 'last 7';
+}
+
+// frameFailed takes away a frame that could not be loaded. The next refresh
+// tries it again.
+function frameFailed(time) {
+  const shownTime = frames[current]?.time;
+  frames = frames.filter(f => f.time.getTime() !== time.getTime());
+  const i = frames.findIndex(f => f.time === shownTime);
+  showFrame(i >= 0 ? i : Math.min(current, frames.length - 1));
+}
+
+function drawKey() {
+  key.hidden = !layer;
+  if (!layer) return;
+  const bands = layer.key.map(({ label, colour }) => {
+    const band = element('i', { textContent: keyText(label), title: `${label} ${layer.unit}` });
+    band.style.borderTopColor = colour;
+    return band;
+  });
+  key.replaceChildren(element('b', { textContent: bands.length ? `${layer.name}, ${layer.unit}` : `${layer.name}, shown by arrows` }),
+    element('span', {}, ...bands));
 }
 
 // ---- Animation ----
@@ -250,9 +356,14 @@ function setFrames() {
   const old = new Map(frames.map(f => [f.url, f]));
   const atEnd = current >= frames.length - 1;
   const currentTime = frames[current]?.time.getTime();
-  frames = radar.frames.slice(-Number($('length').value)).map(({ url, time }) => {
-    url = styled(url, $('dark').checked && !street);
+  const count = Number($('length').value);
+  const listed = !layer ? radar.frames.slice(-count)
+    : (layer.forecast ? layer.times.slice(0, count || undefined) : layer.times.slice(-count))
+      .map(time => ({ url: `${layer.id} ${time}`, time }));
+  frames = listed.map(({ url, time }) => {
+    if (!layer) url = styled(url, $('dark').checked && !street);
     if (old.has(url)) return old.get(url);
+    if (layer) return { url, time: new Date(time) };
     const frame = { url, time: new Date(time), colours: radar.colours[palette], img: element('img', { alt: '', src: url }) };
     frame.img.onload = () => { if (frame === frames[current]) street?.show(frame.img, frame.colours); };
     frame.img.onerror = () => { // try again at the next refresh
@@ -262,17 +373,20 @@ function setFrames() {
     };
     return frame;
   });
-  frameBox.replaceChildren(...frames.map(f => f.img));
+  frameBox.replaceChildren(...frames.filter(f => f.img).map(f => f.img));
+  national?.keep(frames.map(f => f.time));
+  // Observations start at the newest, and forecasts at the soonest.
   const i = frames.findIndex(f => f.time.getTime() === currentTime);
-  showFrame(atEnd || i < 0 ? frames.length - 1 : i);
+  showFrame(layer?.forecast ? Math.max(i, 0) : atEnd || i < 0 ? frames.length - 1 : i);
 }
 
 function showFrame(i) {
   current = Math.max(i, 0);
   const frame = frames[current];
-  frames.forEach(f => f.img.classList.toggle('shown', f === frame));
+  frames.forEach(f => f.img?.classList.toggle('shown', f === frame));
   street?.show(frame?.img, frame?.colours);
-  $('frame-number').textContent = frame ? `Frame ${current + 1} of ${frames.length}` : 'No images';
+  national?.show(frame?.time);
+  $('frame-number').textContent = !frame ? 'No images' : `${layer?.forecast ? 'Forecast' : 'Frame'} ${current + 1} of ${frames.length}`;
   $('frame-time').textContent = frame ? localTime(frame.time) : '';
 }
 
@@ -285,11 +399,14 @@ function localTime(date) {
 
 function advance() {
   const last = frames.length - 1;
-  if (last > 0 && frames.every(f => f.img.complete)) {
-    if (!sweeping) direction = 1;
-    if (sweeping && current === last) direction = -1;
-    if (sweeping && current === 0) direction = 1;
-    showFrame((current + direction + frames.length) % frames.length);
+  let by = sweeping ? direction : 1;
+  if (sweeping && current === last) by = -1;
+  if (sweeping && current === 0) by = 1;
+  const next = (current + by + frames.length) % frames.length;
+  // A national layer has too many tiles to load all its frames at once.
+  if (last > 0 && (national ? national.ready(frames[next].time) : frames.every(f => f.img.complete))) {
+    direction = by;
+    showFrame(next);
   }
   schedule();
 }
@@ -545,6 +662,7 @@ function shareLink() {
   add('rain', 'rain-style');
   add('opacity', opacityKey());
   if (settings.get('length') === '0') query.push('frames=all');
+  if (layer) query.push(`layer=${encodeURIComponent(layer.id)}`);
   for (const [name, on] of [['show', true], ['hide', false]]) {
     const changed = features.map(([f]) => f).filter(f => shown[f] === on && defaults[f] !== on);
     if (changed.length) query.push(`${name}=${changed}`);
@@ -607,6 +725,7 @@ function notice(text) {
 
 async function refresh() {
   const first = !radar;
+  if (layer) await refreshLayers();
   try {
     const reply = await fetch('/api/' + productID);
     if (!reply.ok) throw new Error(await reply.text());
