@@ -115,6 +115,7 @@ func TestRoutes(t *testing.T) {
 		{"/", curl, 200, "Laverton                    17.2°"},
 		{"/", browser, 302, "/IDR023"},
 		{"/IDR023", browser, 200, "<!DOCTYPE html>"},
+		{"/IDR023", browser, 200, `<script src="/static/app.js?v=`},
 		{"/IDR023", curl, 200, "128 km Melbourne"},
 		{"/melbourne/128", curl, 200, "128 km Melbourne"},
 		{"/Melbourne", browser, 302, "/IDR023"},
