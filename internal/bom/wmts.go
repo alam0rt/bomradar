@@ -31,9 +31,8 @@ const (
 
 	wmtsPath = "/mapping/timeseries/wmts"
 
-	minWMTSZoom = 1
+	minWMTSZoom = 0
 	maxWMTSZoom = 10
-
 	wmtsTimeout  = 10 * time.Second // unless a request has its own
 	maxWMTSReply = 8 << 20          // bytes
 
@@ -503,23 +502,25 @@ func (c *WMTSClient) DiscoverTimestamps(ctx context.Context, req TimestampDiscov
 // BuildWMTSURL constructs a WMTS GetTile URL for the given request.
 // Returns nil if baseURL is not an address.
 func BuildWMTSURL(baseURL string, req WMTSTileRequest) *url.URL {
-	u, err := url.Parse(strings.TrimSuffix(baseURL, "/") + wmtsPath)
+	u, err := url.Parse(strings.TrimSuffix(baseURL, "/"))
 	if err != nil {
 		return nil
 	}
-	u.RawQuery = url.Values{
-		"SERVICE":       {"WMTS"},
-		"REQUEST":       {"GetTile"},
-		"VERSION":       {"1.0.0"},
-		"LAYER":         {string(req.Layer)},
-		"STYLE":         {"default"},
-		"FORMAT":        {"image/png"},
-		"TILEMATRIXSET": {string(req.TileMatrixSet)},
-		"TILEMATRIX":    {strconv.Itoa(req.Zoom)},
-		"TILEROW":       {strconv.Itoa(req.Row)},
-		"TILECOL":       {strconv.Itoa(req.Col)},
-		"time":          {req.Time.UTC().Format("2006-01-02T15:04:05Z")},
-	}.Encode()
+	u.Path += wmtsPath
+	// Start with existing query params from the base URL
+	query := u.Query()
+	query.Set("SERVICE", "WMTS")
+	query.Set("REQUEST", "GetTile")
+	query.Set("VERSION", "1.0.0")
+	query.Set("LAYER", string(req.Layer))
+	query.Set("STYLE", "default")
+	query.Set("FORMAT", "image/png")
+	query.Set("TILEMATRIXSET", string(req.TileMatrixSet))
+	query.Set("TILEMATRIX", strconv.Itoa(req.Zoom))
+	query.Set("TILEROW", strconv.Itoa(req.Row))
+	query.Set("TILECOL", strconv.Itoa(req.Col))
+	query.Set("time", req.Time.UTC().Format("2006-01-02T15:04:05Z"))
+	u.RawQuery = query.Encode()
 	return u
 }
 

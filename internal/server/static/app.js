@@ -164,18 +164,21 @@ function drawLayers() {
   }
   map.classList.toggle('with-observations', shown.observations);
   street?.showRings(shown.range && !layer);
-  if (!radar) return;
-  drawHere();
-  const urls = { ...radar.layers, legend: radar.legend };
-  for (const [name, img] of Object.entries(layerImages)) {
-    const on = name === 'legend' ? !layer : !street && (name === 'background' || shown[name]);
-    img.hidden = !on;
-    // Fetch only the layers that have been asked for.
-    if (on && img.getAttribute('src') !== styled(urls[name])) {
-      img.onerror = () => { img.hidden = true; };
-      img.src = styled(urls[name]);
-    }
-  }
+	if (!radar) {
+		// National view can still work even when radar fails
+		return;
+	}
+	drawHere();
+	const urls = { ...radar.layers, legend: radar.legend };
+	for (const [name, img] of Object.entries(layerImages)) {
+		const on = name === 'legend' ? !layer : !street && (name === 'background' || shown[name]);
+		img.hidden = !on;
+		// Fetch only the layers that have been asked for.
+		if (on && img.getAttribute('src') !== styled(urls[name])) {
+			img.onerror = () => { img.hidden = true; };
+			img.src = styled(urls[name]);
+		}
+	}
 }
 
 // ---- Street map ----
@@ -261,13 +264,17 @@ async function offerLayers(tiles) {
   }
   $('layer').append(...groups.values());
   $('national').hidden = $('national-credit').hidden = false;
-  $('layer').onchange = () => {
+  $('layer').onchange = async () => {
     settings.set('layer', $('layer').value);
     unavailable = false;
     if (!street) {
       settings.set('base', 'street');
       return showStreets(tiles);
     }
+    await refreshLayers();
+    // Recheck the selection after refresh in case layers changed
+    const wantedId = settings.get('layer');
+    layer = layers.find(l => l.id === wantedId) ?? null;
     pickLayer();
     baseChanged();
   };
@@ -288,6 +295,10 @@ function pickLayer() {
   national = null;
   const id = street && !unavailable ? settings.get('layer') : '';
   layer = layers.find(l => l.id === id) ?? null;
+  // Safety check: if grids missing (server restarted without -wmts), clear layer
+  if (layer && !grids?.[layer.grid]) {
+    layer = null;
+  }
   $('layer').value = layer?.id ?? '';
   if (layer) {
     national = new NationalLayer(street.map, layer, grids[layer.grid], {
@@ -296,7 +307,7 @@ function pickLayer() {
         unavailable = true;
         pickLayer();
         baseChanged();
-        notice('The Bureau\'s map of all of Australia is not available at the moment, so this is the radar.');
+        notice('The Bureau\\'s map of all of Australia is not available at the moment, so this is the radar.');
       },
     });
   }

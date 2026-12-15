@@ -34,9 +34,9 @@ var wmtsLayers = []WMTSLayerInfo{
 		StepMinutes: everyDay, AnchorHour: 9, Frames: 7, LegendType: "numerical", Key: dayTotalKey,
 	},
 
-	forecast(LayerForecastRainChance, "Chance of any rain", "Rain forecast", "%", 138, chanceKey),
-	forecast(LayerForecastRain50pct, "Rain, 50% chance of at least", "Rain forecast", "mm", 138, forecast3HourKey),
-	forecast(LayerForecastRain25pct, "Rain, 25% chance of at least", "Rain forecast", "mm", 138, forecast3HourKey),
+	forecast(LayerForecastRainChance, "Chance of any rain in 3 hours", "Rain forecast", "%", 138, chanceKey),
+	forecast(LayerForecastRain50pct, "Rain in 3 hours, 50% chance of at least", "Rain forecast", "mm", 138, forecast3HourKey),
+	forecast(LayerForecastRain25pct, "Rain in 3 hours, 25% chance of at least", "Rain forecast", "mm", 138, forecast3HourKey),
 	{
 		ID: LayerForecastRain50pctDaily, Name: "Rain in a day, 50% chance of at least", Category: "Rain forecast", Unit: "mm",
 		TileMatrixSet: TileMatrixSetADFD, TimeMode: TimeModeForecast,

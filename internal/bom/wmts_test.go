@@ -201,8 +201,8 @@ func TestWMTSGetTile_InvalidZoom(t *testing.T) {
 		zoom  int
 		valid bool
 	}{
-		{"too low", 0, false},
-		{"minimum valid", 1, true},
+		{"too low", -1, false},
+		{"minimum valid", 0, true},
 		{"maximum valid", 10, true},
 		{"too high", 11, false},
 	}
@@ -409,6 +409,33 @@ func TestWMTSBuildURL(t *testing.T) {
 			},
 			wantPath: "/mapping/timeseries/wmts",
 			wantParams: url.Values{
+				"SERVICE":       []string{"WMTS"},
+				"REQUEST":       []string{"GetTile"},
+				"VERSION":       []string{"1.0.0"},
+				"LAYER":         []string{"atm_surf_air_precip_rate_1hr_total_mm_h"},
+				"STYLE":         []string{"default"},
+				"FORMAT":        []string{"image/png"},
+				"TILEMATRIXSET": []string{"GoogleMapsCompatible_BoM"},
+				"TILEMATRIX":    []string{"8"},
+				"TILEROW":       []string{"12"},
+				"TILECOL":       []string{"25"},
+				"time":          []string{"2026-12-15T10:30:00Z"},
+			},
+		},
+		{
+			name: "base URL with query params",
+			req: WMTSTileRequest{
+				BaseURL:      "https://weather.example/v1?key=secret",
+				Layer:        LayerRainRate,
+				TileMatrixSet: TileMatrixSetBoM,
+				Zoom:         8,
+				Row:          12,
+				Col:          25,
+				Time:         time.Date(2026, 12, 15, 10, 30, 0, 0, time.UTC),
+			},
+			wantPath: "/v1/mapping/timeseries/wmts",
+			wantParams: url.Values{
+				"key":           []string{"secret"},
 				"SERVICE":       []string{"WMTS"},
 				"REQUEST":       []string{"GetTile"},
 				"VERSION":       []string{"1.0.0"},

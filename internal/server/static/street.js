@@ -103,6 +103,7 @@ class StreetMap {
   setNational(bounds) {
     this.national = bounds;
     this.canvas.hidden = Boolean(bounds);
+    this.map.setMinZoom(bounds ? 2 : streetZoom.min);
     this.drawOutside();
   }
 
