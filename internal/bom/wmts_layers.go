@@ -83,10 +83,10 @@ func (l WMTSLayerInfo) Times(now time.Time) []time.Time {
 	step := time.Duration(l.StepMinutes) * time.Minute
 	now = now.UTC().Add(-time.Duration(l.LagMinutes) * time.Minute)
 
-	var first time.Time // the one nearest to now, which is the newest of past ones
+	var first time.Time // the one nearest to now: the newest of past ones, or the current day
 	if l.StepMinutes == everyDay {
 		first = time.Date(now.Year(), now.Month(), now.Day(), l.AnchorHour, 0, 0, 0, time.UTC)
-		if l.TimeMode == TimeModePast && first.After(now) {
+		if first.After(now) { // the day that has begun, whether observed or forecast
 			first = first.AddDate(0, 0, -1)
 		}
 	} else {

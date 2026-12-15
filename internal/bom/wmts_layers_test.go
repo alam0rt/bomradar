@@ -231,8 +231,10 @@ func TestWMTSTimes(t *testing.T) {
 		{LayerForecastRain50pct, at(15, 10, 47), at(15, 12, 0), at(21, 6, 0), 47, 3},
 		{LayerWindSpeed, at(15, 12, 0), at(15, 12, 0), at(21, 6, 0), 47, 3},
 		{LayerWaveTotalHeight, at(15, 10, 47), at(15, 12, 0), at(18, 6, 0), 23, 3},
-		// Days from 15 UTC
-		{LayerForecastRain50pctDaily, at(15, 10, 47), at(15, 15, 0), at(21, 15, 0), 7, 24},
+		// Days from 15 UTC, starting with today's: the Bureau had 14 December
+		// 15:00 to 20 December 15:00 at 15 December 2:14.
+		{LayerForecastRain50pctDaily, at(15, 2, 14), at(14, 15, 0), at(20, 15, 0), 7, 24},
+		{LayerForecastRain50pctDaily, at(15, 10, 47), at(14, 15, 0), at(20, 15, 0), 7, 24},
 		{LayerForecastRain50pctDaily, at(15, 16, 0), at(15, 15, 0), at(21, 15, 0), 7, 24},
 	} {
 		info, _ := GetLayerInfo(tt.layer)

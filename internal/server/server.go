@@ -5,6 +5,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -27,6 +29,26 @@ import (
 
 //go:embed static
 var staticFiles embed.FS
+
+// page is index.html, with each of the files it names given an address that
+// changes with what is in the file. Browsers fetch the new ones as soon as a new
+// version is running, rather than keep the old ones for as long as Cloudflare
+// tells them to, which is hours.
+var page = func() []byte {
+	html, err := staticFiles.ReadFile("static/index.html")
+	if err != nil {
+		panic(err)
+	}
+	return regexp.MustCompile(`"/static/[^"?]+"`).ReplaceAllFunc(html, func(quoted []byte) []byte {
+		name := string(quoted[len(`"/static/`) : len(quoted)-1])
+		file, err := staticFiles.ReadFile("static/" + name)
+		if err != nil {
+			panic(err)
+		}
+		sum := sha256.Sum256(file)
+		return fmt.Appendf(nil, `"/static/%s?v=%x"`, name, sum[:8])
+	})
+}()
 
 // Server handles all requests.
 type Server struct {
@@ -85,7 +107,8 @@ func New(client *bom.Client, home bom.Product, tiles, wmts string) (*Server, err
 	}
 	files := http.StripPrefix("/static/", http.FileServerFS(static))
 	s.mux.HandleFunc("GET /static/{file}", func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.PathValue("file"), "leaflet-") { // has its version in its name
+		// Leaflet has its version in its name, and the others in their address.
+		if strings.HasPrefix(r.PathValue("file"), "leaflet-") || r.URL.Query().Has("v") {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		}
 		files.ServeHTTP(w, r)
@@ -179,7 +202,7 @@ func (s *Server) radar(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/"+p.ProductID(), http.StatusFound)
 			return
 		}
-		http.ServeFileFS(w, r, staticFiles, "static/index.html")
+		http.ServeContent(w, r, "index.html", time.Time{}, bytes.NewReader(page))
 	case "text", "kitty":
 		s.text(w, r, p, style, format == "kitty")
 	case "png":
